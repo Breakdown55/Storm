@@ -44,8 +44,9 @@ constexpr int WIN = 10000, TABLE = 9000, INF = 11000, MAXPLY = 110;
 struct Stop {};
 
 struct Limits {
+    static constexpr uint64 Unlimited = uint64(1) << 60;
     int depth = 90;
-    uint64 nodes = uint64(1) << 60;
+    uint64 nodes = Unlimited;
     double seconds = 1e6, soft = 1e6;
     bool interactive = true, analyze = false;
 };
@@ -84,6 +85,7 @@ struct Team {
     Limits limit;
     atomic<bool> stop{false};
     atomic<uint64> nodes{0};
+    atomic<uint64> unclaimed{0};
     int probeSize = 0;
     int extraSize = 0;
     atomic<uint64> extraHits{0};
@@ -134,6 +136,7 @@ struct Worker {
     int id;
     Ordering order;
     uint64 pending = 0;
+    uint64 batch = 512;
     Result last, partial;
     Move rootBest = move::None;
 
@@ -171,13 +174,28 @@ struct Worker {
         return team.assess(p, slot.v);
     }
 
+    // For a fixed node budget, reserve disjoint blocks across workers.
+    // Reporting a completed iteration does not grant a fresh block.
+    void reserveBatch() {
+        if (team.limit.nodes == Limits::Unlimited)
+            return;
+        uint64 left = team.unclaimed.load(memory_order_relaxed);
+        do {
+            if (!left)
+                throw Stop{};
+            batch = min<uint64>(512, left);
+        } while (!team.unclaimed.compare_exchange_weak(left, left - batch, memory_order_relaxed));
+    }
+
     void flush() {
         team.nodes.fetch_add(pending, memory_order_relaxed);
+        if (team.limit.nodes != Limits::Unlimited)
+            batch -= pending;
         pending = 0;
     }
 
     void tick() {
-        if (++pending < 512)
+        if (++pending < batch)
             return;
         flush();
         if (id == 0 && team.limit.interactive && has_input()) {
@@ -194,6 +212,7 @@ struct Worker {
             team.stop = true;
             throw Stop{};
         }
+        reserveBatch();
     }
 
     int dbScore(const Pos& p, int ply) {
@@ -532,6 +551,7 @@ struct Worker {
     void run(const State& s) {
         rootBest = team.roots[id % team.roots.size()];
         try {
+            reserveBatch();
             for (int d = 1; d <= team.limit.depth; d++) {
                 if (team.stop)
                     break;
@@ -569,7 +589,8 @@ struct Worker {
                 last = partial;
         }
         flush();
-        if (!id)
+        // Other workers may still be using the last reserved batches.
+        if (!id && team.unclaimed.load(memory_order_relaxed) != 0)
             team.stop = true;
     }
 };
@@ -577,6 +598,7 @@ struct Worker {
 inline Result choose(const State& s, const Limits& limit) {
     Team team;
     team.limit = limit;
+    team.unclaimed.store(limit.nodes, memory_order_relaxed);
     auto& p = s.p;
     if (s.result() != "playing")
         return {};
@@ -752,7 +774,7 @@ inline Result choose(const State& s, const Limits& limit) {
         workers.emplace_back(make_unique<Worker>(team, i));
     if (team.fight && repertoire.challenges && !p.king() && !pos::is_capture(p) &&
         team.roots.size() > 1 && limit.seconds >= 0.04 && limit.seconds < 1e6 &&
-        limit.nodes == (uint64(1) << 60)) {
+        limit.nodes == Limits::Unlimited) {
         try {
             workers[0]->challenge(s);
         } catch (const Stop&) {
