@@ -56,11 +56,23 @@ bool is_capture(Move mv, const Pos & pos) {
 }
 
 bool is_promotion(Move mv, const Pos & pos) {
+#ifdef STORM
+   // Storm, 2026-12-26. Only the destination can be empty in the
+   // starting position. A circular jump cannot promote a man.
+   const Bit allowed = pos.turn() == White ? bit::WM_Squares : bit::BM_Squares;
+   return (pos.empty() & uint64(mv) & ~allowed) && (pos.man(pos.turn()) & uint64(mv));
+#else
    return is_man(mv, pos) && square_is_promotion(move::to(mv, pos), pos.turn());
+#endif
 }
 
 bool is_conversion(Move mv, const Pos & pos) {
+#ifdef STORM
+   // Only a quiet king move leaves the conversion clock running.
+   return (uint64(mv) & (pos.man() | pos.side(side_opp(pos.turn())))) != 0;
+#else
    return is_man(mv, pos) || is_capture(mv, pos);
+#endif
 }
 
 bool is_forcing(Move mv, const Pos & pos) {

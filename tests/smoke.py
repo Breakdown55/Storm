@@ -11,6 +11,43 @@ def run(*args, commands=''):
                           capture_output=True, timeout=120, check=True).stdout
 
 
+def check_move_effects():
+    # Each case gives the starting FEN, Hub moves, final FEN and king-only clock.
+    cases = [
+        # A capture can end on its starting square.
+        ('W:W28:B12,13,22,23', '28x28x12x13x22x23', 'B:W28:B', 0),
+        ('W:WK28:B12,13,22,23', '28x28x12x13x22x23', 'B:WK28:B', 0),
+        # Passing through the last rank leaves a man uncrowned.
+        ('W:W13:B7,8', '13x11x7x8', 'B:W11:B', 0),
+        ('W:W13:B8', '13x2x8', 'B:WK2:B', 0),
+        ('B:W43:B38', '38x49x43', 'W:W:BK49', 0),
+        # Flying kings can land several squares past the last victim.
+        ('W:WK26:B12,13,21,22', '26x35x12x13x21', 'B:WK35:B22', 0),
+        ('W:WK46:B5', '46-37', 'B:WK37:B5', 1),
+        ('W:WK46:B5', '46-37 5-10', 'W:WK37:B10', 0),
+    ]
+    commands = [
+        'hub',
+        'set-param name=book value=false',
+        'set-param name=threads value=1',
+        'set-param name=bb-size value=0',
+        'set-param name=tt-size value=18',
+        'init',
+    ]
+    for start, moves, _, _ in cases:
+        commands.extend([f'pos fen={start} moves="{moves}"', 'state'])
+    commands.extend(['quit', ''])
+    reply = run('hub', commands='\n'.join(commands))
+    assert 'error' not in reply.lower(), reply
+    states = [line for line in reply.splitlines() if line.startswith('state ')]
+    assert len(states) == len(cases), reply
+    for case, state in zip(cases, states):
+        _, _, expected, quiet = case
+        fields = state.split()
+        assert f'fen={expected}' in fields, (case, state)
+        assert f'quiet={quiet}' in fields, (case, state)
+
+
 def check_node_limits(legal):
     # Cover small searches, exact batch boundaries and a partial final batch.
     budgets = (1, 511, 512, 513, 2048, 8193, 65536, 560000)
@@ -56,8 +93,9 @@ quit
     assert 'ready' in reply and 'error' not in reply.lower(), reply
     legal = re.search(r'legal="([^"]+)"', reply).group(1).split()
     assert len(legal) == 9 and re.search(r'done move=(\S+)', reply).group(1) in legal
+    check_move_effects()
     check_node_limits(legal)
-    print('Start position counts, Hub identity, evaluation, legal moves and node limits passed.')
+    print('Position counts, Hub identity, evaluation, move effects and node limits passed.')
 
 if __name__ == '__main__':
     if not __debug__:

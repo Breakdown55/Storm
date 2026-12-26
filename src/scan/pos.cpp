@@ -51,6 +51,27 @@ Pos::Pos(Bit man, Bit king, Bit white, Bit black, Bit all, Side turn) {
 
 Pos Pos::succ(Move mv) const {
 
+#ifdef STORM
+   // Storm, 2026-12-26. International draughts stores a whole move in
+   // one mask. Clear the start and all victims, then put the mover on
+   // its final square. A circular capture lands back on the start.
+   if (var::Variant == var::Normal) {
+      const uint64 path = uint64(mv);
+      const Bit start = side(m_turn) & path;
+      const Bit target = empty() & path;
+      const Bit landing = target ? target : start;
+      const Bit occupied = (m_all & ~path) | landing;
+      const Bit whites = (white() & ~path) | (m_turn == White ? landing : Bit{});
+      const Bit blacks = occupied ^ whites;
+
+      // Promote only at the end of the turn. A king stays a king.
+      const Bit allowed = m_turn == White ? bit::WM_Squares : bit::BM_Squares;
+      const Bit crown = (king() & start) ? landing : landing & ~allowed;
+      const Bit kings = (king() & ~path) | crown;
+      return Pos(occupied ^ kings, kings, whites, blacks, occupied, side_opp(m_turn));
+   }
+#endif
+
    Square from = move::from(mv, *this);
    Square to   = move::to(mv, *this);
    Bit    caps = move::captured(mv, *this);

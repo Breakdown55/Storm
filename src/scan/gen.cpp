@@ -391,13 +391,28 @@ static bool king_can_capture(const Pos & pos, Square from, Side def) {
 }
 
 static void add_moves_from(List & list, Bit froms, Inc inc) {
+#ifdef STORM
+   // Storm, 2026-12-26. The caller has already filtered out occupied
+   // and off-board destinations. Keep the same low-to-high move order.
+   for (uint64 remaining = froms; remaining; remaining &= remaining - 1) {
+      const uint64 start = remaining & -remaining;
+      const uint64 end = inc > 0 ? start << inc : start >> -inc;
+      list.add(Move(start | end));
+   }
+#else
    for (Square from : froms) {
       list.add_move(from, square_make(from + inc));
    }
+#endif
 }
 
 static void add_moves_to(List & list, Bit tos, Inc inc) {
+#ifdef STORM
+   // A quiet move has the same mask in either direction.
+   add_moves_from(list, tos, -inc);
+#else
    for (Square to : tos) {
       list.add_move(square_make(to - inc), to);
    }
+#endif
 }
