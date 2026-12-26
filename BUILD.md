@@ -1,0 +1,41 @@
+# Build and play
+
+Storm targets 64-bit Windows and an x86-64-v3 CPU with AVX2 and BMI2. Install MinGW-w64 GCC with C++17 and POSIX threads, put `g++` on PATH, and use PowerShell in the repository root. The optional Windows Forms board uses the .NET Framework 4.8 C# compiler.
+
+```powershell
+./build.ps1
+./Storm.exe perft 7
+./Storm.exe best 1 start 4
+./PlayStorm.exe
+```
+
+Use `./build.ps1 -EngineOnly` to skip the desktop board or `-BoardOnly` to rebuild just the interface. Close Storm before rebuilding. Keep both executables next to the `data` directory. To run the smoke tests with Python 3, use `python tests/smoke.py`.
+
+## Playing
+
+The board opens with you as White. Click a piece and one of its highlighted destinations. The board asks which route to use if more than one capture path reaches the same square. Mode switches sides or opens the analysis board. Game tools changes the thread count, loads a position in FEN and copies a game in PDN.
+
+## Command line and Hub
+
+Use `Storm.exe best [seconds] [FEN or start] [threads]` for a single analysis or `Storm.exe hub` for a text session. Wait for `wait` after `hub`, `ready` after `init`, and `done` after `go`. Search scores favor the player to move when positive.
+
+```text
+hub
+set-param name=threads value=4
+set-param name=tt-size value=22
+set-param name=bb-size value=0
+init
+new-game
+pos start moves="33-29 18-22"
+level move-time=0.25
+go analyze
+quit
+```
+
+`go analyze` bypasses opening suggestions. Use `go think` for game play. The default evaluator uses the fitted formation tables. The optional neural blend is disabled in the reported matches.
+
+## Optional endgames
+
+No database downloads are needed for normal play. If you already have the standard Scan bitbases, put their numbered folders under `data/bb` through size six. For seven- or eight-piece play, also supply the matching Kingsrow WLD v2 files in `data/wld`, or put the path to their folder on the first line of an untracked `data/wld-path.txt`. Use a complete installation only. Storm uses the six-piece set for smaller positions.
+
+The desktop board detects the local tables on startup. In Hub mode set `bb-size` to the installed limit before `init`. For an extended database, `egdb-cache` controls its cache in MiB. The command-line `best` mode uses up to six pieces.

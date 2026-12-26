@@ -1,0 +1,4 @@
+* text=auto eol=lf
+data/storm.eval binary
+data/storm.nn binary
+data/book binary
