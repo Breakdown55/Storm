@@ -1,8 +1,8 @@
-# Storm 1.0
+# Storm
 
-Storm is a 10×10 international draughts engine based on [Scan 3.1](https://github.com/rhalbersma/scan). It uses bitboards to find legal moves, including flying king jumps and the longest mandatory capture sequences. Parallel search compares lines of play, sharing previously analyzed positions across threads. Storm evaluates formations with weights refined on 1.75 million self-play positions and can use endgame tables through eight pieces.
+A strong 10x10 international draughts engine. Based on [Scan 3.1](https://github.com/rhalbersma/scan), Storm uses bitboards to find legal moves, including flying king jumps and the longest mandatory capture sequences. Parallel search compares lines of play, sharing previously analyzed positions across threads. Storm evaluates formations with weights refined on 1.75 million self-play positions and can use endgame tables through eight pieces.
 
-## Results
+## Storm 1.0 results
 
 Storm’s results against [Kingsrow International 1.63](https://edgilbert.org/InternationalDraughts/download_links.htm) use 79 openings with colors reversed, 16 threads per engine and eight-piece tables on both sides. Kingsrow’s author publishes the [endgame driver on GitHub](https://github.com/eygilbert/egdb_intl).
 
