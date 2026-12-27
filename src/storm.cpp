@@ -33,6 +33,7 @@ void init() {
         studies35.read("data/studies35", 16);
         initiative37.read("data/initiative37", 28);
         defence40.read("data/defence40", 20);
+        defence40.read("data/centre-studies", 20);
     }
 
     if (var::BB)

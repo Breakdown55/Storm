@@ -48,6 +48,44 @@ def check_move_effects():
         assert f'quiet={quiet}' in fields, (case, state)
 
 
+def check_centre_studies():
+    # These positions have different best replies just one move apart.
+    # Reversing the board and swapping colors should reverse each move.
+    studies = {}
+    for row in (ROOT / 'data' / 'centre-studies').read_text().splitlines():
+        board, move, _, _ = row.split()
+        assert board not in studies
+        studies[board] = move
+    assert len(studies) == 6
+
+    commands = [
+        'hub',
+        'set-param name=book value=true',
+        'set-param name=threads value=1',
+        'set-param name=bb-size value=0',
+        'set-param name=tt-size value=18',
+        'init',
+    ]
+    for board, move in studies.items():
+        reverse = ('B' if board[0] == 'W' else 'W') + board[:0:-1].translate(str.maketrans('wb', 'bw'))
+        assert studies[reverse] == '-'.join(str(51 - int(s)) for s in move.split('-'))
+        commands.extend([
+            'new-game', f'pos pos={board}', 'level move-time=0.1', 'go think',
+            f'pos pos={board}', 'level nodes=8192', 'go analyze',
+        ])
+    # A pending quit would interrupt the last interactive search.
+    commands.extend(['state', 'quit', ''])
+    reply = run('hub', commands='\n'.join(commands))
+    assert 'error' not in reply.lower(), reply
+    results = reply.split('done move=')
+    assert len(results) == 2 * len(studies) + 1, reply
+    for i, move in enumerate(studies.values()):
+        assert 'source=defence40' in results[2 * i], reply
+        analysis = results[2 * i + 1]
+        assert analysis.split()[0] == move, (move, analysis)
+        assert 'source=search' in analysis and 'nodes=8192 ' in analysis, analysis
+
+
 def check_node_limits(legal):
     # Cover small searches, exact batch boundaries and a partial final batch.
     budgets = (1, 511, 512, 513, 2048, 8193, 65536, 560000)
@@ -94,8 +132,9 @@ quit
     legal = re.search(r'legal="([^"]+)"', reply).group(1).split()
     assert len(legal) == 9 and re.search(r'done move=(\S+)', reply).group(1) in legal
     check_move_effects()
+    check_centre_studies()
     check_node_limits(legal)
-    print('Position counts, Hub identity, evaluation, move effects and node limits passed.')
+    print('Position counts, Hub identity, evaluation, moves, studies and node limits passed.')
 
 if __name__ == '__main__':
     if not __debug__:
