@@ -15,10 +15,15 @@
 struct MappedBytes {
    const uint8 * bytes = nullptr;
    size_t length = 0;
+
+   MappedBytes() = default;
+   MappedBytes(const MappedBytes &) = delete;
+   MappedBytes & operator=(const MappedBytes &) = delete;
+   ~MappedBytes();
+
    size_t size() const { return length; }
    uint8 operator[](size_t i) const { return bytes[i]; }
-   void open(const std::string& path);
-   ~MappedBytes();
+   void open(const std::string & path);
 };
 #endif
 
@@ -37,6 +42,7 @@ private:
    std::vector<uint8> m_table;
 #endif
    std::vector<Index> m_index;
+   std::vector<Index> m_page;
 
 public:
 

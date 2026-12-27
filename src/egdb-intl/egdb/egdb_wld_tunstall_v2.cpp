@@ -18,7 +18,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <atomic>
 #include <mutex>
+#include <new>
 #include <utility>
 
 namespace egdb_interface {
@@ -57,7 +59,7 @@ typedef struct {
 	int num_cacheblocks;	/* number of cache blocks in this db file. */
 	unsigned char *file_cache;/* if not null the whole db file is here. */
 	FILE_HANDLE fp;
-	int *cache_bufferi;		/* An array of indices into cache_buffers[], indexed by block number. */
+	std::atomic<int> *cache_bufferi;	/* Cache slot by block number, or UNDEFINED_BLOCK_ID. */
 #if LOG_HITS
 	int hits;
 #endif
@@ -116,6 +118,19 @@ typedef struct {
 } DBHANDLE;
 
 static LOCK_TYPE egdb_lock;
+
+// The search workers share one handle. These counters are diagnostic
+// only, so updating them does not publish or acquire any cache data.
+static void count_lookup(unsigned int &counter)
+{
+#ifdef __GNUC__
+	__atomic_fetch_add(&counter, 1u, __ATOMIC_RELAXED);
+#else
+	std::lock_guard<LOCK_TYPE> guard(egdb_lock);
+	++counter;
+#endif
+}
+
 
 /* A table of crc values for each database file. */
 static DBCRC dbcrc[] = {
@@ -556,7 +571,7 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 	CPRSUBDB *dbpointer;
 
 	/* Start tracking db stats here. */
-	++hdat->lookup_stats.db_requests;
+	count_lookup(hdat->lookup_stats.db_requests);
 
 	/* set bm, bk, wm, wk. */
 	bm = bitcount64(p->black & ~p->king);
@@ -566,16 +581,16 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 
 	/* If one side has nothing, return appropriate value. */
 	if ((bm + bk) == 0) {
-		++hdat->lookup_stats.db_returns;
+		count_lookup(hdat->lookup_stats.db_returns);
 		return(color == EGDB_BLACK ? EGDB_LOSS : EGDB_WIN);
 	}
 	if ((wm + wk) == 0) {
-		++hdat->lookup_stats.db_returns;
+		count_lookup(hdat->lookup_stats.db_returns);
 		return(color == EGDB_WHITE ? EGDB_LOSS : EGDB_WIN);
 	}
 
 	if ((bm + wm + wk + bk > MAXPIECES) || (bm + bk > MAXPIECE) || (wm + wk > MAXPIECE)) {
-		++hdat->lookup_stats.db_not_present_requests;
+		count_lookup(hdat->lookup_stats.db_not_present_requests);
 		return EGDB_SUBDB_UNAVAILABLE;
 	}
 
@@ -599,7 +614,7 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 
 	/* check presence. */
 	if (dbpointer == 0) {
-		++hdat->lookup_stats.db_not_present_requests;
+		count_lookup(hdat->lookup_stats.db_not_present_requests);
 
 		/* Determine if both side-to-move colors are unavailable. */
 		dbp = hdat->cprsubdatabase + DBOFFSET(bm, bk, wm, wk, OTHER_COLOR(color));
@@ -617,13 +632,13 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 
 	/* check if the db contains only a single value. */
 	if (dbpointer->singlevalue != NOT_SINGLEVALUE) {
-		++hdat->lookup_stats.db_returns;
+		count_lookup(hdat->lookup_stats.db_returns);
 		return(dbpointer->singlevalue);
 	}
 
 	/* See if this is an autoloaded block. */
 	if (dbpointer->file->file_cache) {
-		++hdat->lookup_stats.autoload_hits;
+		count_lookup(hdat->lookup_stats.autoload_hits);
 
 		/* Do a binary search to find the exact subindex. */
 		indices = dbpointer->autoload_subindices;
@@ -650,6 +665,12 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 
 		/* See if blocknumber is already in cache. */
 		blocknum = dbpointer->first_idx_block + idx_blocknum;
+
+		// A cache-only miss needs no data access. Recheck every possible
+		// hit under the lock, since the block may have been evicted.
+		if (cl && dbpointer->file->cache_bufferi[blocknum].load(std::memory_order_relaxed)
+		              == UNDEFINED_BLOCK_ID)
+			return EGDB_NOT_IN_CACHE;
 
 		{ // BEGIN CRITICAL SECTION
 		        std::lock_guard<LOCK_TYPE> guard(egdb_lock);
@@ -748,7 +769,7 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 	}
 	virtual_value = value_runs_v2[value_runs_offset];
 	returnvalue = virtual_to_real[dbpointer->vmap[blocknum - dbpointer->first_idx_block]][virtual_value];
-	++hdat->lookup_stats.db_returns;
+	count_lookup(hdat->lookup_stats.db_returns);
 
 	return(returnvalue);
 }
@@ -1085,7 +1106,8 @@ static int initdblookup(DBHANDLE *hdat, int pieces, int cache_mb, char const *fi
 			 * Each array entry is either an index into ccbs or -1 if that cache block is not loaded.
 			 */
 			size = hdat->dbfiles[i].num_cacheblocks * sizeof(hdat->dbfiles[i].cache_bufferi[0]);
-			hdat->dbfiles[i].cache_bufferi = (int *)std::malloc(size);
+			hdat->dbfiles[i].cache_bufferi =
+				new (std::nothrow) std::atomic<int>[hdat->dbfiles[i].num_cacheblocks];
 			allocated_bytes += size;
 			if (hdat->dbfiles[i].cache_bufferi == NULL) {
 				(*hdat->log_msg_fn)("Cannot allocate memory for cache_bufferi array\n");
@@ -1094,7 +1116,7 @@ static int initdblookup(DBHANDLE *hdat, int pieces, int cache_mb, char const *fi
 
 			/* Init these buffer indices to UNDEFINED_BLOCK_ID, means that cache block is not loaded. */
 			for (j = 0; j < hdat->dbfiles[i].num_cacheblocks; ++j)
-				hdat->dbfiles[i].cache_bufferi[j] = UNDEFINED_BLOCK_ID;
+				std::atomic_init(&hdat->dbfiles[i].cache_bufferi[j], int(UNDEFINED_BLOCK_ID));
 		}
 	}
 	std::sprintf(msg, "Allocated %dkb for indexing\n", (int)((allocated_bytes - autoload_bytes) / 1024));
@@ -1665,7 +1687,7 @@ static int egdb_close(EGDB_DRIVER *handle)
 		}
 		else {
 			if (hdat->dbfiles[i].cache_bufferi) {
-				std::free(hdat->dbfiles[i].cache_bufferi);
+				delete[] hdat->dbfiles[i].cache_bufferi;
 				hdat->dbfiles[i].cache_bufferi = 0;
 			}
 		}

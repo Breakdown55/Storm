@@ -39,3 +39,10 @@ quit
 No database downloads are needed for normal play. If you already have the standard Scan bitbases, put their numbered folders under `data/bb` through size six. For seven- or eight-piece play, also supply the matching Kingsrow WLD v2 files in `data/wld`, or put the path to their folder on the first line of an untracked `data/wld-path.txt`. Use a complete installation only. Storm uses the six-piece set for smaller positions.
 
 The desktop board detects the local tables on startup. In Hub mode set `bb-size` to the installed limit before `init`. For an extended database, `egdb-cache` controls its cache in MiB. The command-line `best` mode uses up to six pieces.
+
+To check the lookup index against a sequential decode of your installed two- through six-piece bitbases, run these commands from the repository root.
+
+```powershell
+g++ -std=c++17 -O3 -DMAP_TABLES -Isrc/scan tests/bitbase.cpp src/scan/bb_comp.cpp src/scan/libmy.cpp -o bitbase-test.exe
+./bitbase-test.exe data/bb
+```
