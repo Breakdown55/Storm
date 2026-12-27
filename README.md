@@ -1,7 +1,6 @@
 # Storm
 
-Storm is a 10×10 international draughts engine based on [Scan 3.1](https://github.com/rhalbersma/scan). It searches possible continuations in parallel and looks further ahead when a reply is forced. It scores positions based on material, king mobility and piece formations, with formation weights trained on 1.75 million self-play positions. With eight or fewer pieces left, Storm can look up exact wins, draws and losses in endgame tables.
-
+Storm is a 10×10 international draughts engine based on [Scan 3.1](https://github.com/rhalbersma/scan). It searches possible continuations in parallel and looks further ahead when a reply is forced. It scores positions based on material, king mobility and piece formations, with formation weights trained on 1.75 million self-play positions. Storm has access to endgame tables with eight or fewer pieces left.
 ## Storm 1.0 results
 
 Storm played both colors of 79 openings in each match. Both engines used 16 threads.
