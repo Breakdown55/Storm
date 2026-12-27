@@ -119,6 +119,10 @@ set-param name=threads value=1
 set-param name=bb-size value=0
 set-param name=tt-size value=18
 init
+set-param name=move-overhead value=0
+hub
+set-param name=move-overhead value=12
+hub
 new-game
 pos start
 state
@@ -128,6 +132,9 @@ quit
 '''
     reply = run('hub', commands=commands)
     assert 'id name=Storm version=1.0 ' in reply, reply
+    overhead = re.findall(r'^param name=move-overhead value=(\d+) type=int min=0 max=1000$',
+                          reply, re.MULTILINE)
+    assert overhead == ['12', '0', '12'], reply
     assert 'ready' in reply and 'error' not in reply.lower(), reply
     legal = re.search(r'legal="([^"]+)"', reply).group(1).split()
     assert len(legal) == 9 and re.search(r'done move=(\S+)', reply).group(1) in legal

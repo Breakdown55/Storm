@@ -30,6 +30,10 @@ struct Cache {
     unique_ptr<Cluster[]> data;
     uint64 mask = 0;
     int age = 0;
+    // Bits 0..45 hold the score, move, depth, bound and age. The high
+    // 18 bits identify the game. Zero is reserved for empty entries.
+    static constexpr unsigned GameShift = 46;
+    uint64 generation = 1;
 
     void resize(int entries) {
         mask = entries / 4 - 1;
@@ -38,15 +42,20 @@ struct Cache {
     }
 
     void clear() {
+        // Hub sends new-game between searches, when no workers are active.
+        // Only touch every entry when a generation would be reused.
+        if (++generation < (uint64(1) << (64 - GameShift)))
+            return;
         for (uint64 i = 0; i <= mask; ++i)
             for (auto& e : data[i].slot)
                 e.bits.store(0, memory_order_relaxed);
+        generation = 1;
     }
 
     Hit get(uint64 key, int ply) const {
         for (auto& e : data[key & mask].slot) {
             auto b = e.bits.load(memory_order_relaxed);
-            if (!b || (e.tag.load(memory_order_relaxed) ^ b) != key)
+            if ((b >> GameShift) != generation || (e.tag.load(memory_order_relaxed) ^ b) != key)
                 continue;
             int v = int16(b & 65535);
             if (abs(v) > 8000)
@@ -61,12 +70,12 @@ struct Cache {
         int worst = 100000;
         for (auto& e : data[k & mask].slot) {
             auto b = e.bits.load(memory_order_relaxed);
-            if (!b) {
+            if ((b >> GameShift) != generation) {
                 dest = &e;
                 break;
             }
             int depth = int(b >> 28 & 255);
-            int elapsed = (age - int(b >> 38)) & 255;
+            int elapsed = (age - int((b >> 38) & 255)) & 255;
             if ((e.tag.load(memory_order_relaxed) ^ b) == k) {
                 if (!elapsed && d + (bound == Exact ? 2 : 0) < depth)
                     return;
@@ -84,7 +93,7 @@ struct Cache {
         if (abs(v) > 8000)
             v += v < 0 ? -ply : ply;
         uint64 word = uint16(v) | (uint64(m) << 16) | (uint64(d) << 28) | (uint64(bound) << 36) |
-                      (uint64(age) << 38);
+                      (uint64(age) << 38) | (generation << GameShift);
         dest->bits.store(word, memory_order_relaxed);
         dest->tag.store(k ^ word, memory_order_relaxed);
     }

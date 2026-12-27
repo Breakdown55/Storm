@@ -120,6 +120,10 @@ void position(Fields f) {
 }
 
 void option(string name, string value) {
+    if (name == "move-overhead") {
+        moveOverheadMs = clamp(stoi(value), 0, 1000);
+        return;
+    }
     if (name == "challenges") {
         if (value != "true" && value != "false")
             throw Bad_Input();
@@ -184,9 +188,12 @@ void level(Fields& f) {
         limits.depth = clamp(stoi(f["depth"]), 1, 90);
     if (f.count("nodes"))
         limits.nodes = stoull(f["nodes"]);
-    if (f.count("move-time"))
+    if (f.count("move-time")) {
         limits.seconds = max(0.001, stod(f["move-time"]));
+        limits.fixedMoveTime = true;
+    }
     if (f.count("time")) {
+        limits.fixedMoveTime = false;
         double time = max(0., stod(f["time"]));
         double inc = f.count("inc") ? max(0., stod(f["inc"])) : 0.;
         int count = f.count("moves") ? stoi(f["moves"]) : 0;
@@ -219,6 +226,8 @@ void protocol(const string& line) {
         hub::write("param name=pressure value=true type=bool");
         hub::write("param name=challenges value=true type=bool");
         hub::write("param name=study value=0 type=int min=0 max=64");
+        hub::write("param name=move-overhead value=" + to_string(moveOverheadMs) +
+                   " type=int min=0 max=1000");
         hub::write("param name=variant value=normal type=enum values=normal");
         hub::write("param name=book value=" + var::get("book") + " type=bool");
         hub::write("param name=book-ply value=" + var::get("book-ply") + " type=int min=0 max=20");

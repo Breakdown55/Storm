@@ -34,6 +34,15 @@ quit
 
 `go analyze` bypasses opening suggestions. Use `go think` for game play. The default evaluator uses the fitted formation tables. The optional neural blend is disabled in the reported matches.
 
+For `go think` with `level move-time`, Storm reserves 12 ms by default for stopping workers and returning the move. A 100 ms request gives the search 88 ms. The reserve is capped at 15% of the request, with at least 1 ms left to search. You can change it between moves with `set-param name=move-overhead value=12` (0–1000 ms, zero disables it). Analysis and game clocks are unaffected.
+
+To test the time budgets and cache resets, run these commands from the repository root.
+
+```powershell
+g++ -std=c++17 -O2 -march=x86-64-v3 -pthread -DSTORM -DMAP_TABLES -Isrc -Isrc/scan tests/limits.cpp -o limits-test.exe
+./limits-test.exe
+```
+
 ## Optional endgames
 
 No database downloads are needed for normal play. If you already have the standard Scan bitbases, put their numbered folders under `data/bb` through size six. For seven- or eight-piece play, also supply the matching Kingsrow WLD v2 files in `data/wld`, or put the path to their folder on the first line of an untracked `data/wld-path.txt`. Use a complete installation only. Storm uses the six-piece set for smaller positions.

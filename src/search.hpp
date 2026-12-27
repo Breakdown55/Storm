@@ -48,8 +48,20 @@ struct Limits {
     int depth = 90;
     uint64 nodes = Unlimited;
     double seconds = 1e6, soft = 1e6;
+    bool fixedMoveTime = false;
     bool interactive = true, analyze = false;
+
+    // Reserve time for worker shutdown and Hub transport. Cap the reserve
+    // for short searches. Opening lookups still use the full request.
+    double searchTime(int overheadMs) const {
+        if (analyze || !fixedMoveTime)
+            return seconds;
+        double reserve = min(overheadMs * 0.001, seconds * 0.15);
+        return max(0.001, seconds - reserve);
+    }
 };
+
+inline int moveOverheadMs = 12;
 
 struct PV {
     int n = 0;
@@ -83,6 +95,7 @@ struct Result {
 struct Team {
     chrono::steady_clock::time_point start = chrono::steady_clock::now();
     Limits limit;
+    double stopAfter = 1e6;
     atomic<bool> stop{false};
     atomic<uint64> nodes{0};
     atomic<uint64> unclaimed{0};
@@ -208,7 +221,7 @@ struct Worker {
         }
         if (team.stop.load(memory_order_relaxed) ||
             team.nodes.load(memory_order_relaxed) >= team.limit.nodes ||
-            team.elapsed() >= team.limit.seconds) {
+            team.elapsed() >= team.stopAfter) {
             team.stop = true;
             throw Stop{};
         }
@@ -601,6 +614,7 @@ struct Worker {
 inline Result choose(const State& s, const Limits& limit) {
     Team team;
     team.limit = limit;
+    team.stopAfter = limit.searchTime(moveOverheadMs);
     team.unclaimed.store(limit.nodes, memory_order_relaxed);
     auto& p = s.p;
     if (s.result() != "playing")
