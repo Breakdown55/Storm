@@ -410,11 +410,14 @@ struct Worker {
                     return min(7999, value - margin);
             }
         }
-        order.order(p, moves, h.move, prev, ply);
+        const int first = order.first(p, moves, h.move, prev, ply);
         const bool capture = move::is_capture(moves[0], p);
         int best = -INF, seen = 0, bestCode = 0;
         for (int i = 0; i < moves.size(); i++) {
-            auto m = moves[i];
+            // A cutoff on the first move avoids sorting the rest.
+            if (i == 1)
+                moves.sort();
+            auto m = moves[i == 0 ? first : i];
             if (m == exclude)
                 continue;
             int code = move::index(m, p);
@@ -494,7 +497,7 @@ struct Worker {
                 }
                 if (val >= b) {
                     if (!capture && !root && moves.size() > 1 && exclude == move::None)
-                        order.record(p, moves, i, prev, d, ply);
+                        order.record(p, m, moves, i, prev, d, ply);
                     break;
                 }
                 a = max(a, val);

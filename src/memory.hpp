@@ -1,6 +1,7 @@
 // Storm | GPL-3.0
 #pragma once
 #include <atomic>
+#include <limits>
 #include <memory>
 #include "position.hpp"
 
@@ -109,11 +110,12 @@ struct Ordering {
             update(follow[side][prev & 63][code & 63], bonus);
     }
 
-    void record(const Pos& p, const List& moves, int index, int prev, int d, int ply) {
-        auto m = moves[index];
+    // On a first-move cutoff the list is still unsorted. Reward the move
+    // itself and penalize only the moves already searched before it.
+    void record(const Pos& p, Move m, const List& moves, int earlier, int prev, int d, int ply) {
         int b = min(1850, 60 + 18 * d * d);
         reward(p, m, prev, b);
-        for (int j = 0; j < index; j++)
+        for (int j = 0; j < earlier; j++)
             reward(p, moves[j], prev, -b * 2 / 3);
         if (killer[ply][0] != m) {
             killer[ply][1] = killer[ply][0];
@@ -123,9 +125,13 @@ struct Ordering {
             counter[p.turn()][prev] = m;
     }
 
-    void order(const Pos& p, List& moves, int tt, int prev, int ply) {
+    // Snapshot scores before searching any child. The first move wins ties,
+    // just as it does in the stable sort if the search needs a second move.
+    int first(const Pos& p, List& moves, int tt, int prev, int ply) {
         if (moves.size() < 2)
-            return;
+            return 0;
+        int best = numeric_limits<int16>::min();
+        int firstIndex = 0;
         int side = p.turn();
         for (int i = 0; i < moves.size(); ++i) {
             Move m = moves[i];
@@ -134,8 +140,14 @@ struct Ordering {
             score += m == killer[ply][0] ? 2400 : m == killer[ply][1] ? 1100 : 0;
             score += m == counter[side][prev] ? 2000 : 0;
             score += move::is_promotion(m, p) ? 950 : 0;
-            moves.set_score(i, code == tt ? 31000 : score);
+            if (code == tt)
+                score = 31000;
+            moves.set_score(i, score);
+            if (score > best) {
+                best = score;
+                firstIndex = i;
+            }
         }
-        moves.sort();
+        return firstIndex;
     }
 };
