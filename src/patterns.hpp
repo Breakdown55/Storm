@@ -7,12 +7,14 @@
 #include <immintrin.h>
 
 namespace storm::patterns {
-struct alignas(32) Chunk {
-    int idx[8];
+struct Chunk {
+    int8_t digit[8];
 };
 
-alignas(64) inline Chunk lanes[5][1024];
+// Four columns in each orientation. The same 8 KiB table serves all five row pairs.
+alignas(64) inline Chunk lanes[1024];
 alignas(64) inline uint32_t meta[5][1024];
+static_assert(sizeof(Chunk) == 8);
 inline vector<uint32_t> weights;
 inline int material[2], balance[2];
 
@@ -89,36 +91,51 @@ inline void init() {
                     ++count;
                 }
             meta[g][n] = uint32_t(count + (tempo << 8) + ((skew + 32) << 20));
+            if (g != 0)
+                continue;
             for (int col = 0; col < 4; col++) {
                 int lo = (n >> col) & 3, hi = (n >> (col + 5)) & 3;
                 int t = (lo & 1) * 27 + (lo >> 1) * 9 + (hi & 1) * 3 + (hi >> 1);
                 int b = (lo & 1) + (lo >> 1) * 3 + (hi & 1) * 9 + (hi >> 1) * 27;
-                lanes[g][n].idx[col] = t * (g == 0 ? 6561 : g == 1 ? 81 : g == 2 ? 1 : 0);
-                lanes[g][n].idx[4 + col] = b * (g == 2 ? 1 : g == 3 ? 81 : g == 4 ? 6561 : 0);
+                lanes[n].digit[col] = int8_t(t);
+                lanes[n].digit[7 - col] = int8_t(-b);
             }
         }
 }
 
 inline int score(const Pos& p) {
     uint64 w = p.wm(), b = p.bm();
-    __m256i value = _mm256_setzero_si256();
     uint32_t mw = 0, mb = 0;
-#pragma GCC unroll 5
-    for (int k = 0; k < 5; k++) {
-        auto x = _pext_u64(w >> (13 * k), 0x7df);
-        auto y = _pext_u64(b >> (13 * k), 0x7df);
+    // Each row pair contributes a base-81 digit in [-40, 40]. Combine
+    // the two least significant digits in 16 bits (maximum 81*40 + 40).
+    // Add the outer digit in 32 bits to get the full pattern offset.
+    const __m128i innerScale = _mm_set1_epi16((1 << 8) | 81);
+    const __m128i outerScale = _mm_set1_epi32((1 << 16) | 6561);
+    auto rowPair = [&](int k) {
+        auto x = _pext_u64(w, 0x7dfULL << (13 * k));
+        auto y = _pext_u64(b, 0x7dfULL << (13 * k));
         mw += meta[k][x];
         mb += meta[k][y];
-        auto W = _mm256_load_si256(reinterpret_cast<const __m256i*>(&lanes[k][x]));
-        auto B = _mm256_load_si256(reinterpret_cast<const __m256i*>(&lanes[k][y]));
-        value = _mm256_add_epi32(value, _mm256_sub_epi32(B, W));
-    }
-    alignas(32) int offsets[8];
-    _mm256_store_si256(reinterpret_cast<__m256i*>(offsets), value);
-    auto t = weights.data() + 265720;
-    uint32_t sum = t[offsets[0]] - t[-offsets[7]] + t[531441 + offsets[1]] -
-                   t[531441 - offsets[6]] + t[1062882 + offsets[2]] - t[1062882 - offsets[5]] +
-                   t[1594323 + offsets[3]] - t[1594323 - offsets[4]];
+        auto W = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&lanes[x]));
+        auto B = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&lanes[y]));
+        return _mm_sub_epi8(B, W);
+    };
+    auto middle = _mm_blend_epi32(rowPair(1), rowPair(3), 2);
+    auto inner = _mm_maddubs_epi16(innerScale, _mm_unpacklo_epi8(middle, rowPair(2)));
+    auto outer = _mm_cvtepi8_epi16(_mm_blend_epi32(rowPair(0), rowPair(4), 2));
+    auto top = _mm_madd_epi16(_mm_unpacklo_epi16(outer, inner), outerScale);
+    auto bottom = _mm_madd_epi16(_mm_unpackhi_epi16(outer, inner), outerScale);
+
+    // Mirroring and negating the bottom digits in the lookup table makes
+    // both orientations use the same four nonnegative absolute indices.
+    const __m128i bias = _mm_setr_epi32(265720, 797161, 1328602, 1860043);
+    const auto t = weights.data();
+    auto total = [&](const __m128i offsets) {
+        auto idx = _mm_add_epi32(offsets, bias);
+        return t[uint32_t(_mm_extract_epi32(idx, 0))] + t[uint32_t(_mm_extract_epi32(idx, 1))] +
+               t[uint32_t(_mm_extract_epi32(idx, 2))] + t[uint32_t(_mm_extract_epi32(idx, 3))];
+    };
+    uint32_t sum = total(top) - total(bottom);
     int nw = mw & 255, nb = mb & 255, skew = abs(int(mw >> 20) - 160) - abs(int(mb >> 20) - 160);
     int tempo = int(mw >> 8 & 4095) + 9 * nb - int(mb >> 8 & 4095);
     int mg = int16_t((sum + 32768) >> 16) + material[0] * (nw - nb) + balance[0] * skew;

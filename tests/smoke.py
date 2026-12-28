@@ -48,15 +48,66 @@ def check_move_effects():
         assert f'quiet={quiet}' in fields, (case, state)
 
 
-def check_centre_studies():
+def check_pattern_scores():
+    # Hub's state command compares the packed evaluator with the scalar one.
+    # Try every ten-bit lookup index in each row pair, including 1023.
+    commands = [
+        'hub',
+        'set-param name=threads value=1',
+        'set-param name=bb-size value=0',
+        'set-param name=tt-size value=18',
+        'init',
+    ]
+    for pair in range(5):
+        color = 'b' if pair < 2 else 'w'
+        for mask in range(1024):
+            board = ['e'] * 50
+            board[10 if pair == 0 else 0] = 'b'
+            board[39 if pair == 4 else 49] = 'w'
+            for bit in range(10):
+                if mask & (1 << bit):
+                    board[10 * pair + bit] = color
+            commands.extend(['pos pos=W' + ''.join(board), 'state'])
+    commands.extend(['quit', ''])
+    reply = run('hub', commands='\n'.join(commands))
+    assert 'error' not in reply.lower(), [s for s in reply.splitlines() if 'error' in s.lower()][:2]
+    assert reply.count(' classic=') == 5 * 1024
+
+
+def check_interrupted_search():
+    # At depth 10 the score of 40-34 exceeds the window after 48-42
+    # has already been scored. Stop just as the wider search begins.
+    commands = '''hub
+set-param name=threads value=1
+set-param name=book value=false
+set-param name=bb-size value=0
+set-param name=tt-size value=19
+init
+new-game
+pos pos=WWbbeebeeebbebbeebeeebewebbeweeeeeeweeewweewweeewew
+level nodes=124404
+go analyze
+state
+quit
+'''
+    reply = run('hub', commands=commands)
+    assert 'error' not in reply.lower(), reply
+    info = [line for line in reply.splitlines() if line.startswith('info ')][-1]
+    assert 'nodes=124404 ' in info and 'bound=lower' in info, reply
+    assert 'pv="40-34' in info and 'done move=40-34' in reply, reply
+
+
+def check_studies():
     # These positions have different best replies just one move apart.
     # Reversing the board and swapping colors should reverse each move.
     studies = {}
-    for row in (ROOT / 'data' / 'centre-studies').read_text().splitlines():
-        board, move, _, _ = row.split()
-        assert board not in studies
-        studies[board] = move
-    assert len(studies) == 6
+    for name, size in [('centre-studies', 6), ('position-studies', 14)]:
+        lines = (ROOT / 'data' / name).read_text().splitlines()
+        assert len(lines) == size
+        for row in lines:
+            board, move, depth, nodes = row.split()
+            assert board not in studies and 0 < int(depth) <= 90 and int(nodes) == 260000000
+            studies[board] = move
 
     commands = [
         'hub',
@@ -68,7 +119,11 @@ def check_centre_studies():
     ]
     for board, move in studies.items():
         reverse = ('B' if board[0] == 'W' else 'W') + board[:0:-1].translate(str.maketrans('wb', 'bw'))
-        assert studies[reverse] == '-'.join(str(51 - int(s)) for s in move.split('-'))
+        separator = 'x' if 'x' in move else '-'
+        squares = [51 - int(s) for s in move.split(separator)]
+        # Hub capture notation lists the captured squares in ascending order.
+        expected = squares[:2] + sorted(squares[2:])
+        assert studies[reverse] == separator.join(map(str, expected))
         commands.extend([
             'new-game', f'pos pos={board}', 'level move-time=0.1', 'go think',
             f'pos pos={board}', 'level nodes=8192', 'go analyze',
@@ -139,7 +194,9 @@ quit
     legal = re.search(r'legal="([^"]+)"', reply).group(1).split()
     assert len(legal) == 9 and re.search(r'done move=(\S+)', reply).group(1) in legal
     check_move_effects()
-    check_centre_studies()
+    check_pattern_scores()
+    check_interrupted_search()
+    check_studies()
     check_node_limits(legal)
     print('Position counts, Hub identity, evaluation, moves, studies and node limits passed.')
 

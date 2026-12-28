@@ -90,6 +90,7 @@ struct Result {
     Move move = move::None;
     string line, source = "search";
     int bonus = 0;
+    bool lower = false;
 };
 
 struct Team {
@@ -137,6 +138,8 @@ struct Team {
         out << "info depth=" << r.depth << " score=" << fixed << setprecision(2) << r.score / 100.0
             << " nodes=" << nodes.load() << " time=" << setprecision(3) << t
             << " source=" << r.source << " pv=\"" << r.line << "\"";
+        if (r.lower)
+            out << " bound=lower";
         if (r.source == "search")
             out << " challenge=" << r.bonus;
         out << " tablehits=" << extraHits.load(memory_order_relaxed);
@@ -507,6 +510,11 @@ struct Worker {
                 // even if the next root move hits the wall-clock limit.
                 if (root && id == 0 && d > 1 && val > initial && val < b) {
                     partial = {d, val, m, pv.text(p), "search", bonus};
+                } else if (root && id == 0 && partial.depth == d && val >= b &&
+                           val > partial.score && m != partial.move) {
+                    // A later move already beat the best move of this pass.
+                    // The wider search may be interrupted before proving its exact score.
+                    partial = {d, val, m, pv.text(p), "search", bonus, true};
                 }
                 if (val >= b) {
                     if (!capture && !root && moves.size() > 1 && exclude == move::None)
