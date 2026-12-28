@@ -197,7 +197,37 @@ def check_node_limits(legal):
             assert searches[i + 1].split()[0] in legal
 
 
+def check_interrupted_wins():
+    # Search with six-piece tables. Eight-piece tables independently
+    # identify the only winning move for each position. Stop one node
+    # after the winning move exceeded the current aspiration window.
+    cases = [
+        ('B:W13,26,35,44:B10,33,43,45', 170560, '33-39'),
+        ('B:W27,30,37,39:B8,14,17,38', 72183, '14-19'),
+        ('B:W23,26,42,45:B24,27,36,40', 628, '36-41'),
+        ('W:W7,18,20,28:B9,10,17,39', 3896, '7-2'),
+    ]
+    commands = [
+        'hub', 'set-param name=threads value=1', 'set-param name=book value=false',
+        'set-param name=tt-size value=18', 'set-param name=bb-size value=6', 'init',
+    ]
+    for fen, nodes, _ in cases:
+        commands.extend(['new-game', f'pos fen={fen}', f'level nodes={nodes}', 'go analyze'])
+    commands.extend(['state', 'quit', ''])
+    reply = run('hub', commands='\n'.join(commands))
+    assert 'error' not in reply.lower(), reply
+    results = reply.split('done move=')
+    assert len(results) == len(cases) + 1, reply
+    for i, (fen, nodes, move) in enumerate(cases):
+        info = [s for s in results[i].splitlines() if s.startswith('info ')][-1]
+        assert results[i + 1].split()[0] == move, (fen, info)
+        assert f'nodes={nodes}' in info.split() and 'bound=lower' in info, (fen, info)
+        assert float(re.search(r'\bscore=([\d.-]+)', info).group(1)) > 80, (fen, info)
+    print(f'{len(cases)} interrupted wins passed with six-piece tables.')
+
+
 def check_conversions(pieces):
+    check_interrupted_wins()
     # Use local WLD data only when explicitly requested. In both promotion
     # cases the opponent's side of the new table is missing. A labelled
     # king move must not hide the unique winning man move.

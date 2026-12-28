@@ -616,11 +616,14 @@ struct Worker {
                 // even if the next root move hits the wall-clock limit.
                 if (root && id == 0 && d > 1 && val > initial && val < b) {
                     partial = {d, val, m, pv.text(p), "search", bonus};
-                } else if (root && id == 0 && partial.depth == d && val >= b &&
-                           val > partial.score && m != partial.move) {
-                    // A later move already beat the best move of this pass.
-                    // The wider search may be interrupted before proving its exact score.
-                    partial = {d, val, m, pv.text(p), "search", bonus, true};
+                } else if (root && id == 0 && val >= b) {
+                    // A win can exceed the aspiration window before any move
+                    // scores inside it. Keep that lower bound if the wider
+                    // search is interrupted. Ordinary estimates must improve
+                    // on a move already accepted at this depth.
+                    if ((partial.depth == d && val > partial.score) ||
+                        (partial.depth < d && val > 8000 && val > last.score))
+                        partial = {d, val, m, pv.text(p), "search", bonus, true};
                 }
                 if (val >= b) {
                     if (!capture && !root && moves.size() > 1 && exclude == move::None)
