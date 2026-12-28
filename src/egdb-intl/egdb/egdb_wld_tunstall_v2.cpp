@@ -95,7 +95,7 @@ typedef struct {
 /* cache control block type. */
 typedef struct {
 	int next;				/* index of next node */
-	int prev;				/* index of previous node */
+	bool referenced;		/* Second chance on the next pass of the eviction cursor. */
 	int blocknum;			/* the block number within database file. */
 	CPRSUBDB *subdb;		/* which subdb the block is for; there may be more than 1. */
 	unsigned char *data;	/* data of this block. */
@@ -110,7 +110,7 @@ typedef struct {
 	void (*log_msg_fn)(char const*);		/* for status and error messages. */
 	DBP *cprsubdatabase;
 	CCB *ccbs;
-	int ccbs_top;		/* index into ccbs[] of least recently used block. */
+	int ccbs_top;		/* cursor in the circular cache. */
 	int numdbfiles;
 	DBFILE dbfiles[MAXFILES];
 	DBFILE *files_autoload_order[MAXFILES];
@@ -118,6 +118,70 @@ typedef struct {
 } DBHANDLE;
 
 static LOCK_TYPE egdb_lock;
+
+// Writers serialize file access and take at most one stripe at a time.
+// A cache hit needs only its stripe, held until the 64-byte copy is safe.
+struct alignas(64) CacheStripe {
+	std::mutex mutex;
+};
+static CacheStripe cache_stripes[1024];
+
+static std::mutex &slot_mutex(int slot)
+{
+	return cache_stripes[slot % ARRAY_SIZE(cache_stripes)].mutex;
+}
+
+// The caller holds the writer lock. The ring is fixed after initialization.
+// Give recently used entries one more lap, clearing each reference as we go.
+static void select_slot(DBHANDLE *hdat, std::unique_lock<std::mutex> &pin)
+{
+	int remaining = hdat->cacheblocks;
+	for (;;) {
+		const int index = hdat->ccbs_top;
+		pin = std::unique_lock<std::mutex>(slot_mutex(index));
+		CCB &slot = hdat->ccbs[index];
+		const bool keep = slot.referenced;
+		slot.referenced = false;
+		if (!keep || remaining == 0)
+			return;
+		hdat->ccbs_top = slot.next;
+		--remaining;
+		pin.unlock();
+	}
+}
+
+static CCB *pin_block(DBHANDLE *hdat, CPRSUBDB *subdb, int block, bool conditional,
+					  std::unique_lock<std::mutex> &pin, bool &hit)
+{
+	auto &mapping = subdb->file->cache_bufferi[block];
+	int slot = mapping.load(std::memory_order_relaxed);
+	if (slot != UNDEFINED_BLOCK_ID) {
+		pin = std::unique_lock<std::mutex>(slot_mutex(slot));
+		// The block could have moved while we waited for its stripe.
+		if (mapping.load(std::memory_order_relaxed) == slot) {
+			hit = true;
+			hdat->ccbs[slot].referenced = true;
+			return &hdat->ccbs[slot];
+		}
+		pin.unlock();
+	}
+	if (conditional)
+		return nullptr;
+
+	// Never acquire the writer lock while holding a stripe. A competing
+	// request may have loaded the block since the optimistic probe.
+	std::lock_guard<LOCK_TYPE> writer(egdb_lock);
+	slot = mapping.load(std::memory_order_relaxed);
+	if (slot != UNDEFINED_BLOCK_ID) {
+		pin = std::unique_lock<std::mutex>(slot_mutex(slot));
+		hit = true;
+		hdat->ccbs[slot].referenced = true;
+		return &hdat->ccbs[slot];
+	}
+	select_slot(hdat, pin);
+	return load_blocknum<CCB>(hdat, subdb, block);
+}
+
 
 // The search workers share one handle. These counters are diagnostic
 // only, so updating them does not publish or acquire any cache data.
@@ -654,9 +718,6 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 			i = dbpointer->startbyte - subidx_blocknum * SUBINDEX_BLOCKSIZE;
 	}
 	else {		/* Not an autoloaded block. */
-		int ccbi;
-		CCB *ccbp;
-
 		/* We know the index and the database, so look in
 		 * the indices array to find the right index block.
 		 */
@@ -666,72 +727,53 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 		/* See if blocknumber is already in cache. */
 		blocknum = dbpointer->first_idx_block + idx_blocknum;
 
-		// A cache-only miss needs no data access. Recheck every possible
-		// hit under the lock, since the block may have been evicted.
-		if (cl && dbpointer->file->cache_bufferi[blocknum].load(std::memory_order_relaxed)
-		              == UNDEFINED_BLOCK_ID)
-			return EGDB_NOT_IN_CACHE;
+		bool hit = false;
+		{
+			std::unique_lock<std::mutex> pin;
+			CCB *ccbp = pin_block(hdat, dbpointer, blocknum, cl, pin, hit);
+			if (!ccbp)
+				return cl ? EGDB_NOT_IN_CACHE : EGDB_UNKNOWN;
 
-		{ // BEGIN CRITICAL SECTION
-		        std::lock_guard<LOCK_TYPE> guard(egdb_lock);
+			/* Do a binary search to find the exact subindex.  This is complicated a bit by the
+			 * problem that there may be a boundary between the end of one subdb and the start of
+			 * the next in this block.  For any subindex block that contains one of these
+			 * boundaries, the subindex stored is the ending block (0 is implied for the
+			 * starting block).  Therefore the binary search cannot use the first subindex of
+			 * a subdb.  We check for this separately.
+			 */
+			indices = ccbp->subindices;
+			if (idx_blocknum == 0 &&
+				(dbpointer->single_subidx_block ||
+				 dbpointer->first_subidx_block == NUM_SUBINDICES - 1 ||
+				 indices[dbpointer->first_subidx_block + 1] > index)) {
+				subidx_blocknum = dbpointer->first_subidx_block;
+				n_idx = 0;
+				i = dbpointer->startbyte - subidx_blocknum * SUBINDEX_BLOCKSIZE;
+			}
+			else {
+				int first, last;
+				if (idx_blocknum == 0)
+					first = dbpointer->first_subidx_block + 1;
+				else
+					first = 0;
+				if (idx_blocknum == dbpointer->num_idx_blocks - 1)
+					last = dbpointer->last_subidx_block + 1;
+				else
+					last = NUM_SUBINDICES;
+				subidx_blocknum = find_block(first, last, indices, index);
+				n_idx = indices[subidx_blocknum];
+				i = 0;
+			}
+			diskblock = ccbp->data + subidx_blocknum * SUBINDEX_BLOCKSIZE;
 
-                        /* Is this block already cached? */
-                        ccbi = dbpointer->file->cache_bufferi[blocknum];
-                        if (ccbi != UNDEFINED_BLOCK_ID) {
-
-                                /* Already cached.  Update the lru list. */
-                                ccbp = update_lru<CCB>(hdat, ccbi);
-                        }
-                        else {
-
-                                /* we must load it.
-                                 * if the lookup was a "conditional lookup", we don't load the block.
-                                 */
-                                if (cl) return(EGDB_NOT_IN_CACHE);
-
-                                /* If necessary load this block from disk, update lru list. */
-                                ccbp = load_blocknum<CCB>(hdat, dbpointer, blocknum);
-                                if (!ccbp)
-                                        return(EGDB_UNKNOWN);       /* read error, already logged */
-                        }
-
-                        /* Do a binary search to find the exact subindex.  This is complicated a bit by the
-                         * problem that there may be a boundary between the end of one subdb and the start of
-                         * the next in this block.  For any subindex block that contains one of these
-                         * boundaries, the subindex stored is the ending block (0 is implied for the
-                         * starting block).  Therefore the binary search cannot use the first subindex of
-                         * a subdb.  We check for this separately.
-                         */
-                        indices = ccbp->subindices;
-                        if (idx_blocknum == 0 && (dbpointer->single_subidx_block ||
-                                                        dbpointer->first_subidx_block == NUM_SUBINDICES - 1 ||
-                                                        indices[dbpointer->first_subidx_block + 1] > index)) {
-                                subidx_blocknum = dbpointer->first_subidx_block;
-                                n_idx = 0;
-                                i = dbpointer->startbyte - subidx_blocknum * SUBINDEX_BLOCKSIZE;
-                        }
-                        else {
-                                int first, last;
-                                if (idx_blocknum == 0)
-                                        first = dbpointer->first_subidx_block + 1;
-                                else
-                                        first = 0;
-                                if (idx_blocknum == dbpointer->num_idx_blocks - 1)
-                                        last = dbpointer->last_subidx_block + 1;
-                                else
-                                        last = NUM_SUBINDICES;
-                                subidx_blocknum = find_block(first, last, indices, index);
-                                n_idx = indices[subidx_blocknum];
-                                i = 0;
-                        }
-                        diskblock = ccbp->data + subidx_blocknum * SUBINDEX_BLOCKSIZE;
-
-                        /* Copy the subindex block while we still hold the lock. After the lock is
-                         * released, another thread can evict this cache block and overwrite its data.
-                         */
-                        std::memcpy(blockcopy, diskblock, SUBINDEX_BLOCKSIZE);
-                        diskblock = blockcopy;
-		} // END CRITICAL SECTION
+			/* Copy the subindex block while we still hold the lock. After the lock is
+			 * released, another thread can evict this cache block and overwrite its data.
+			 */
+			std::memcpy(blockcopy, diskblock, SUBINDEX_BLOCKSIZE);
+			diskblock = blockcopy;
+		}
+		if (hit)
+			count_lookup(hdat->lookup_stats.lru_cache_hits);
 	}
 
 	/* The subindex block we were looking for is now pointed to by diskblock.
@@ -1128,8 +1170,8 @@ static int initdblookup(DBHANDLE *hdat, int pieces, int cache_mb, char const *fi
 	std::sprintf(msg, "Autoload took %0.f secs\n", tdiff_secs(t2, t1));
 	(*hdat->log_msg_fn)(msg);
 
-	/* Figure out how much ram is left for lru cache buffers.
-	 * If we autoloaded everything then no need for lru cache buffers.
+	/* Figure out how much ram is left for cache buffers.
+	 * If we autoloaded everything then no need for cache buffers.
 	 */
 	i = needed_cache_buffers(hdat);
 	if (i > 0) {
@@ -1159,14 +1201,13 @@ static int initdblookup(DBHANDLE *hdat, int pieces, int cache_mb, char const *fi
 
 		std::memset(hdat->ccbs, 0, size);
 
-		/* Init the lru list. */
+		/* Initialize the fixed eviction ring. */
 		for (i = 0; i < hdat->cacheblocks; ++i) {
 			hdat->ccbs[i].next = i + 1;
-			hdat->ccbs[i].prev = i - 1;
+			hdat->ccbs[i].referenced = false;
 			hdat->ccbs[i].blocknum = UNDEFINED_BLOCK_ID;
 		}
 		hdat->ccbs[hdat->cacheblocks - 1].next = 0;
-		hdat->ccbs[0].prev = hdat->cacheblocks - 1;
 		hdat->ccbs_top = 0;
 
 		if (hdat->cacheblocks > 0) {

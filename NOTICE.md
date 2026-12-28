@@ -11,7 +11,7 @@ Storm is a modified version of Scan 3.1. The [Scan mirror](https://github.com/rh
 
 ## Kingsrow endgame driver
 
-The files in [src/egdb-intl](src/egdb-intl) are from [egdb_intl](https://github.com/eygilbert/egdb_intl).
+The files in [src/egdb-intl](src/egdb-intl) are adapted from [egdb_intl](https://github.com/eygilbert/egdb_intl). Storm's WLD v2 driver uses separate locks for groups of cache slots and a second-chance replacement policy.
 
 Original work Copyright (C) 2007-2026 Ed Gilbert
 

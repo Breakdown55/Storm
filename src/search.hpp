@@ -97,6 +97,8 @@ struct Team {
     chrono::steady_clock::time_point start = chrono::steady_clock::now();
     Limits limit;
     double stopAfter = 1e6;
+    double readUntil = 1e6;
+    atomic_flag diskBusy = ATOMIC_FLAG_INIT;
     atomic<bool> stop{false};
     atomic<uint64> nodes{0};
     atomic<uint64> unclaimed{0};
@@ -267,7 +269,15 @@ struct Worker {
     }
 
     int extraScore(const Pos& p, int ply, bool cached) {
-        const int raw = extended::query(p, cached);
+        // Workers keep searching if another one is fetching a cold block.
+        // Don't start disk I/O close to a fixed move deadline. A missing
+        // entry stays unknown and the normal search continues below.
+        const bool timed = !cached && team.limit.fixedMoveTime && !team.limit.analyze;
+        const bool reader = timed && team.elapsed() < team.readUntil &&
+                            !team.diskBusy.test_and_set(memory_order_acquire);
+        const int raw = extended::query(p, timed ? !reader : cached);
+        if (reader)
+            team.diskBusy.clear(memory_order_release);
         if (raw == bb::Unknown)
             return -INF;
         team.extraHits.fetch_add(1, memory_order_relaxed);
@@ -720,6 +730,8 @@ inline Result choose(const State& s, const Limits& limit) {
     Team team;
     team.limit = limit;
     team.stopAfter = limit.searchTime(moveOverheadMs);
+    if (limit.fixedMoveTime && !limit.analyze)
+        team.readUntil = team.stopAfter - min(0.025, team.stopAfter * 0.18);
     team.unclaimed.store(limit.nodes, memory_order_relaxed);
     auto& p = s.p;
     if (s.result() != "playing")

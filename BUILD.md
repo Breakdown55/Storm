@@ -65,3 +65,15 @@ To check the lookup index against a sequential decode of your installed two- thr
 g++ -std=c++17 -O3 -DMAP_TABLES -Isrc/scan tests/bitbase.cpp src/scan/bb_comp.cpp src/scan/libmy.cpp -o bitbase-test.exe
 ./bitbase-test.exe data/bb
 ```
+
+With a complete eight-piece WLD v2 installation, you can also stress-test the shared cache. The test compares 480,000 lookups from 16 threads against serial results for 28,000 positions. Run it after building the engine.
+
+```powershell
+$objects = Get-ChildItem -File -Path 'build/*.o' |
+    Where-Object { $_.Name -match '^(egdb|engine|builddb|Huffman|Re-pair)-' } |
+    ForEach-Object { $_.FullName }
+g++ -std=c++17 -O3 -march=x86-64-v3 -pthread -Isrc/egdb-intl -static tests/wld.cpp @objects -o wld-test.exe
+./wld-test.exe
+```
+
+The test uses the same local table location as Storm. You can also pass a WLD directory as its first argument. It reads the tables without modifying them.
