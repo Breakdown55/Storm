@@ -129,6 +129,47 @@ quit
         assert 'nodes=1600000 ' in reply, reply
 
 
+def check_king_traps():
+    # A depth-one search reaches each promotion through forced captures.
+    # A quiet sacrifice then forces the new king onto a losing square.
+    # Replay the refutation as well as checking that Storm avoids the bait.
+    cases = [
+        ('W:W26,31,32,33,35,36,38,39,47,48:B3,6,7,8,11,16,17,18,20,24',
+         '26-21 17x28x21x31x32 33x2x8x18x28 20-25 2x30x24 25x32x30x38x39'),
+        ('B:W25,26,27,28,33,35,37,39,43:B3,6,12,13,15,16,18,19,24',
+         '15-20 25x23x19x20 18x49x23x33x43 28-22 49x21x27 26x30x12x13x21x24'),
+        ('B:W23,26,29,30,31,37,38,39,41,42,43,44,45,46,48,49:B1,3,4,6,7,8,9,11,12,13,14,15,16,17,22',
+         '12-18 23x21x17x18 16x47x21x31x41 38-33 47x38x42 43x32x38'),
+        ('B:W23,28,31,32,40,43,44,48:B2,8,9,11,14,16,17,24',
+         '14-19 23x21x8x9x17x19 16x49x21x32x43 40-35 49x40x44 35x44x40'),
+    ]
+    commands = [
+        'hub', 'set-param name=threads value=1', 'set-param name=book value=false',
+        'set-param name=bb-size value=0', 'set-param name=tt-size value=18', 'init',
+    ]
+    for fen, line in cases:
+        offer = ' '.join(line.split()[:4])
+        commands.extend([
+            'new-game', f'pos fen={fen}', 'state', 'level depth=1', 'go think',
+            f'pos fen={fen} moves="{offer}"', 'state',
+            f'pos fen={fen} moves="{line}"', 'state',
+        ])
+    commands.extend(['quit', ''])
+    reply = run('hub', commands='\n'.join(commands))
+    assert 'error' not in reply.lower(), reply
+    states = re.findall(r'^state pos=(\w+).*? legal=("[^"]*"|\S+)', reply, re.MULTILINE)
+    choices = re.findall(r'^done move=(\S+)', reply, re.MULTILINE)
+    assert len(states) == 3 * len(cases) and len(choices) == len(cases), reply
+    for i, (fen, line) in enumerate(cases):
+        (start, legal), (offered, jumps), (after, _) = states[3*i:3*i+3]
+        bait = line.split()[0]
+        moves = legal.strip('"').split()
+        assert start[0] == fen[0] and bait in moves
+        assert fen[0] in offered[1:] and fen[0] not in after[1:]
+        assert jumps.strip('"').split() == [line.split()[4]], (fen, jumps)
+        assert choices[i] in moves and choices[i] != bait, (fen, choices[i])
+
+
 def check_studies():
     # These positions have different best replies just one move apart.
     # Reversing the board and swapping colors should reverse each move.
@@ -341,6 +382,7 @@ quit
     check_pattern_scores()
     check_interrupted_search()
     check_forced_guard_trade()
+    check_king_traps()
     check_studies()
     check_node_limits(legal)
     print('Position counts, Hub identity, evaluation, moves, studies and node limits passed.')

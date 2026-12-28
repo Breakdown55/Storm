@@ -330,6 +330,35 @@ struct Worker {
         return 0;
     }
 
+    // A quiet sacrifice can pull a new king off the promotion row.
+    // Every legal jump must allow a legal recapture of that king.
+    static bool trapsKing(const Pos& offered) {
+        if (!pos::is_capture(offered))
+            return false;
+        List jumps;
+        gen_captures(jumps, offered);
+        for (Move jump : jumps) {
+            Pos after = offered.succ(jump);
+            Bit king = after.king(offered.turn());
+            List replies;
+            gen_captures(replies, after);
+            if (none_of(replies.begin(), replies.end(), [&](Move reply) {
+                    return move::captured(reply, after) & king;
+                }))
+                return false;
+        }
+        return true;
+    }
+
+    // Keep extra move lists off the recursive search stack.
+    [[gnu::noinline]] static void addKingTraps(List& moves, const Pos& p) {
+        List offers;
+        gen_moves(offers, p);
+        for (Move m : offers)
+            if (!list::has(moves, m) && trapsKing(p.succ(m)))
+                moves.add(m);
+    }
+
     // Follow compulsory captures to quiet leaves. One extra full-width ply
     // when threatened, plus selective sacrificial pitches and crowning moves.
     template <bool Guard = false>
@@ -370,8 +399,14 @@ struct Worker {
                 a = max(best, a);
                 if (distance < 5 && (p.man(p.turn()) & bit::rank(8, p.turn())))
                     gen_promotions(moves, p);
-                if (!p.king() && !danger && distance < 12)
-                    add_sacs(moves, p);
+                if (!p.king()) {
+                    if (!danger && distance < 12)
+                        add_sacs(moves, p);
+                } else if (b > a + 1 && s.parent && !s.parent->p.king()) {
+                    // Check the first promotion when refining a score.
+                    // Leave narrow cutoff searches on the regular path.
+                    addKingTraps(moves, p);
+                }
             }
         }
         for (auto m : moves) {
