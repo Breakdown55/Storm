@@ -739,6 +739,20 @@ inline Result choose(const State& s, const Limits& limit) {
         return {};
     List moves;
     gen_moves(moves, p);
+    // Table entries have no game history. Each king cycle takes at
+    // least four plies, so a third occurrence needs at least eight.
+    vector<Move> draws;
+    if (s.quiet >= 7 || s.left <= 1) {
+        for (auto m : moves) {
+            State child(s, m);
+            if ((child.quiet >= 50 || child.left <= 0 || child.repetition()) &&
+                !pos::is_end(child.p))
+                draws.push_back(m);
+        }
+    }
+    auto endsDrawn = [&](Move m) {
+        return find(draws.begin(), draws.end(), m) != draws.end();
+    };
     team.probeSize = var::BB_Size;
     int table = bb::Unknown;
     team.us = p.turn();
@@ -806,6 +820,14 @@ inline Result choose(const State& s, const Limits& limit) {
                 if (proof.allLost(s, unresolved))
                     parent = bb::Loss;
             }
+            // If every labelled win ends immediately in a draw, the
+            // parent win can no longer justify pruning unlabelled moves.
+            if (!complete && best == 1 && !draws.empty() &&
+                all_of(team.roots.begin(), team.roots.end(), endsDrawn)) {
+                best = 0;
+                parent = bb::Unknown;
+                team.roots.resize(1);
+            }
             // An excluded child does not invalidate other exact information.
             // A known draw with a proven drawing move is safe. If the result
             // requires a better move, it must be in the unresolved subset.
@@ -850,6 +872,20 @@ inline Result choose(const State& s, const Limits& limit) {
         team.report(r);
         return r;
     };
+    if (!draws.empty()) {
+        if (draws.size() == size_t(moves.size()) || table == bb::Loss)
+            return instant(draws.front(), 0, "rule");
+        if (table == bb::Win) {
+            auto end = remove_if(team.roots.begin(), team.roots.end(), endsDrawn);
+            if (end == team.roots.begin())
+                return instant(draws.front(), 0, "rule");
+            team.roots.erase(end, team.roots.end());
+        } else if (table == bb::Unknown &&
+                   none_of(team.roots.begin(), team.roots.end(), endsDrawn)) {
+            // A partial table can exclude a nominal loss that draws now.
+            team.roots.push_back(draws.front());
+        }
+    }
     int wdl = table == bb::Unknown ? 0 : TABLE * bb::value_nega(table, White);
     if (!limit.analyze && team.roots.size() == 1)
         return instant(team.roots[0], wdl, table == bb::Unknown ? "forced" : "table");
@@ -872,7 +908,8 @@ inline Result choose(const State& s, const Limits& limit) {
         }
         return instant(pick, 0, "table");
     }
-    if (var::Book && !limit.analyze && table == bb::Unknown && !bb::pos_is_load(p)) {
+    if (var::Book && !limit.analyze && draws.empty() &&
+        table == bb::Unknown && !bb::pos_is_load(p)) {
         bool hint = false;
         // A deeper live search can override any of these offline studies.
         const auto* study = defence23.find(p);
@@ -967,6 +1004,12 @@ inline Result choose(const State& s, const Limits& limit) {
             answer = r;
             top = votes;
         }
+    }
+    if (!draws.empty() && table == bb::Unknown) {
+        if (!answer.depth || answer.score < 0)
+            return instant(draws.front(), 0, "rule");
+        if (endsDrawn(answer.move))
+            return instant(answer.move, 0, "rule");
     }
     if (!answer.depth)
         return instant(team.roots.front(), wdl, "fallback");

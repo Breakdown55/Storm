@@ -208,6 +208,10 @@ def check_conversions(pieces):
         # win without allowing the same king manoeuvre to repeat.
         ('W:WK18,22,K44,45:BK8,24,35', '44-39 8-3 39-44 3-8',
          {'18-1', '18-7', '18-23', '18-34', '18-40'}),
+        # 50-11 would be a third occurrence. The win via 7-1 requires
+        # looking past a missing table entry.
+        ('B:W7,K11,34,35:BK2,15,25', '2-13 11-50 13-2 50-11 2-13 11-50 13-2',
+         {'7-1'}),
     ]
     if pieces == 8:
         cases.append(('W:WK4,K6,7,K26,47:BK15,K34,36', '', {'7-1', '7-2'}))
@@ -222,17 +226,57 @@ def check_conversions(pieces):
         'set-param name=tt-size value=18', 'set-param name=egdb-cache value=64',
         f'set-param name=bb-size value={pieces}', 'init',
     ]
+    # Two routes to the identical position. First a loss, then a draw.
+    cycle = '34-12 37-5 12-34'
+    quiet = (
+        '43-49 18-22 49-32 8-3 32-19 22-11 19-10 11-22 10-4 22-28 '
+        '4-27 12-7 27-36 28-44 36-41 26-21 41-36 3-8 36-4 7-23 '
+        '4-15 23-37 15-20 37-19 20-47 8-3 47-42 21-17 42-29 17-39 '
+        '29-38 3-26 38-49 44-50 49-16 19-10 16-38 39-17 38-16 50-39 '
+        '16-7 26-37 7-1 10-5 1-18 37-42 18-27 5-19 27-36'
+    )
+    # FEN, history, required move (if unique), final score.
+    claims = [
+        ('B:WK37:BK9,K25,K34,K38', cycle, None, -90),
+        ('B:WK37:BK9,K25,K34,K38', f'{cycle} 5-37 {cycle}', '5-37', 0),
+        ('B:W6,15,K19:BK1,K4,K48,K50', '1-12 19-32 12-29 32-5 29-1 5-19 1-18 19-35 18-1',
+         '35-19', 0),
+        # Black has a win and must avoid the immediate draw by 9-4.
+        ('W:WK40:BK4,K15,K21,K31', '40-44 4-9 44-40 9-4 40-44 4-9 44-40', None, 90),
+        # Four kings win against one, but every legal move here reaches
+        # the 25-move limit. No position in this history occurs twice.
+        ('B:WK8,K12,K18,K26:BK43', quiet, None, 0),
+        # Last ply of the short material clock. In the second position
+        # capturing the last opposing piece still wins immediately.
+        ('B:WK11,K24,K30:BK10', '10-14 24-15 14-32 11-50 32-41 15-4 41-23 30-13 23-14',
+         None, 0),
+        ('B:WK4,K12,K24:BK10', '10-41 24-13 41-5 12-8 5-28 8-12 28-6 13-36 6-22',
+         None, 99.99),
+    ]
     for fen, moves, _ in cases:
         commands.extend(['new-game', f'pos fen={fen} moves="{moves}"',
                          'level nodes=100000', 'go think'])
+    for fen, moves, _, _ in claims:
+        commands.extend(['new-game', f'pos fen={fen} moves="{moves}"',
+                         'level nodes=10000', 'go think'])
     commands.extend(['state', 'quit', ''])
     reply = run('hub', commands='\n'.join(commands))
     assert 'error' not in reply.lower(), reply
     results = re.findall(r'^done move=(\S+)', reply, re.MULTILINE)
-    assert len(results) == len(cases), reply
+    assert len(results) == len(cases) + len(claims), reply
     for (fen, _, expected), actual in zip(cases, results):
         assert actual in expected, (fen, actual, expected)
-    print(f'{len(results)} endgame conversions passed with {pieces}-piece tables.')
+    searches = reply.split('done move=')[:-1]
+    for i, (fen, _, move, score) in enumerate(claims, start=len(cases)):
+        info = [s for s in searches[i].splitlines() if s.startswith('info ')][-1]
+        assert f'score={score:.2f}' in info.split(), (fen, info)
+        if move is not None:
+            assert results[i] == move, (fen, results[i], info)
+        if score == 0:
+            assert 'source=rule' in info, (fen, info)
+        if score == 90:
+            assert results[i] != '9-4', (fen, info)
+    print(f'{len(results)} endgame checks passed with {pieces}-piece tables.')
 
 
 def main():

@@ -1309,6 +1309,8 @@ sealed class Board : Form
         double score;
         if (source == "repertoire" || source == "experience" || source == "forced")
             number = "";
+        else if (source == "rule")
+            number = "Draw";
         else if (Double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out score))
             number = Math.Abs(score) > 80 ? (score > 0 ? "Win" : "Loss")
                      : score > 0 ? "+" + number : number;
@@ -1323,7 +1325,8 @@ sealed class Board : Form
                         : source == "experience" ? "Learned opening"
                         : source == "book"       ? "Opening book"
                         : source == "forced"     ? "Only move"
-                        : source == "table"         ? "Endgame table"
+                        : source == "table"      ? "Endgame table"
+                        : source == "rule"       ? "Draw by rule"
                         : depth != ""            ? "Depth " + depth : "Search";
         T(pv.Length > 0 ? Short(pv[0]) : "…", x, y + 47, 71, 38, 21, TextColor, true, 0, "Consolas");
         T(detail, x + 72, y + 47, w - 72, 38, 14, Muted, false, 2);
