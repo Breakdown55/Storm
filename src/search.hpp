@@ -797,6 +797,15 @@ inline Result choose(const State& s, const Limits& limit) {
                     }
                 }
             }
+            // One-sided coverage can leave only immediate sacrifices
+            // unlabelled. If the opponent can prove a win after every
+            // missing child too, search all defenses for the longest hold.
+            if (!complete && best < 0 && parent == bb::Unknown && p.king() &&
+                bit::count(p.side(p.turn())) < bit::count(p.side(side_opp(p.turn())))) {
+                conversion::WinProof proof(team.start, team.stopAfter);
+                if (proof.allLost(s, unresolved))
+                    parent = bb::Loss;
+            }
             // An excluded child does not invalidate other exact information.
             // A known draw with a proven drawing move is safe. If the result
             // requires a better move, it must be in the unresolved subset.

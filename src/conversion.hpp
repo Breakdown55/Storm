@@ -61,6 +61,16 @@ class WinProof {
         deadline = start + chrono::duration_cast<Clock::duration>(allowance);
     }
 
+    // Here the opponent is the attacker. A timeout or a single
+    // unproved move keeps the original set of possible escapes.
+    bool allLost(const State& s, const vector<Move>& candidates) {
+        for (auto m : candidates) {
+            if (solve(State(s, m), true, 3) != Result::Proven)
+                return false;
+        }
+        return !candidates.empty();
+    }
+
     // Try the inexpensive one-ply proofs first. Work on a copy so an
     // interrupted or inconclusive proof leaves the search fallback intact.
     vector<Move> collect(const State& s, vector<Move> candidates) {

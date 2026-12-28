@@ -211,6 +211,11 @@ def check_conversions(pieces):
     ]
     if pieces == 8:
         cases.append(('W:WK4,K6,7,K26,47:BK15,K34,36', '', {'7-1', '7-2'}))
+        # Black loses in the history-free table. All the missing replies
+        # give up a king immediately. Allow any of the nine quiet defenses.
+        cases.append(('B:WK16,K22,K26,K34,47:BK5,K19,36', '',
+                      {'5-10', '5-14', '19-2', '19-10', '19-14', '19-24',
+                       '19-35', '19-41', '19-46'}))
 
     commands = [
         'hub', 'set-param name=threads value=1', 'set-param name=book value=false',
