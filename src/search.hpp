@@ -128,6 +128,35 @@ struct Team {
 
     vector<Move> roots;
 
+    // A forced recapture may pull the only home guard away. Identify
+    // those trades once, before the workers start. A voluntary departure
+    // and a choice of captures are outside the scope of this extension.
+    vector<pair<Move, int>> exposed;
+
+    void findExposedTrades(const Pos& start) {
+        if (start.king() || pos::size(start) <= 10 || pos::size(start) > 24 ||
+            var::Variant != var::Normal)
+            return;
+        for (Move move : roots) {
+            Pos p = start.succ(move);
+            int mask = 0;
+            for (int i = 0; i < 4 && !p.king() && pos::size(p) > 9; ++i) {
+                List jumps;
+                gen_captures(jumps, p);
+                if (jumps.size() != 1)
+                    break;
+                Side side = p.turn();
+                Bit home = p.man(side) & bit::rank(0, side);
+                if ((home & uint64(jumps[0])) && bit::count(home) == 1)
+                    mask |= 1 << side;
+                p = p.succ(jumps[0]);
+            }
+            if (mask && !p.king() && bit::count(start.white()) - bit::count(p.white()) ==
+                                        bit::count(start.black()) - bit::count(p.black()))
+                exposed.emplace_back(move, mask);
+        }
+    }
+
     double elapsed() const {
         return chrono::duration<double>(chrono::steady_clock::now() - start).count();
     }
@@ -150,6 +179,7 @@ struct Team {
 struct Worker {
     Team& team;
     int id;
+    int exposed = 0;
     Ordering order;
     uint64 pending = 0;
     uint64 batch = 512;
@@ -244,8 +274,54 @@ struct Worker {
         return raw == bb::Draw ? team.draw(p) : bb::value_nega(raw, White) * (TABLE - ply);
     }
 
+    static constexpr int diversionPly = 12, diversionSteps = 4;
+
+    // Called only for a unique legal capture. The previous quiet move must
+    // have offered the exact man now taken. A different man must gain a
+    // first step previously covered by the departing guard.
+    static int diversionDepth(const State& s, Move jump, const Pos& after) {
+        const Pos& p = s.p;
+        if (!s.parent || p.king() || after.king() || pos::size(p) > 20 ||
+            var::Variant != var::Normal)
+            return 0;
+        const Pos& before = s.parent->p;
+        const Side defender = p.turn(), runner = after.turn();
+        const uint64 taken = uint64(jump) & p.side(runner);
+        if (before.side(defender) != p.side(defender) || (taken & before.all()) ||
+            ml::bit_count(taken) != 1)
+            return 0;
+
+        const auto advance = [runner](uint64 men) {
+            return runner == White ? (men >> I1) | (men >> J1) : (men << I1) | (men << J1);
+        };
+        const auto guarded = [](uint64 men, uint64 empty) {
+            return ((men << I1) & (empty >> I1)) | ((men >> I1) & (empty << I1)) |
+                   ((men << J1) & (empty >> J1)) | ((men >> J1) & (empty << J1));
+        };
+        const uint64 guard = uint64(jump) & p.side(defender);
+        uint64 steps = advance(after.man(runner)) & before.empty() &
+                       guarded(guard, before.empty());
+        if (!steps)
+            return 0;
+        const uint64 safe = after.empty() & ~guarded(after.man(defender), after.empty());
+        steps &= safe;
+        if (!steps || pos::is_capture(after))
+            return 0;
+
+        // Static path only. Search all legal replies for the actual score.
+        // A depth floor covers the crown and one response at nominal depth.
+        const uint64 crown = bit::rank(Rank_Size - 1, runner);
+        for (int pushes = 1; steps && pushes <= diversionSteps; ++pushes) {
+            if (steps & crown)
+                return 2 * pushes;
+            steps = advance(steps) & safe;
+        }
+        return 0;
+    }
+
     // Follow compulsory captures to quiet leaves. One extra full-width ply
     // when threatened, plus selective sacrificial pitches and crowning moves.
+    template <bool Guard = false>
     int qsearch(const State& s, int a, int b, int ply, int distance, PV& pv) {
         tick();
         pv.n = 0;
@@ -266,12 +342,16 @@ struct Worker {
         int best = -INF;
         List moves;
         gen_captures(moves, p);
+        // A reduced offer can put the compulsory jump at the horizon.
+        // Check before promotions and pitches are appended to an empty list.
+        const bool checkDiversion = Guard && moves.size() == 1 && distance <= 1 &&
+                                    ply && ply <= diversionPly && (exposed & (1 << p.turn()));
         if (!moves.size()) {
             if (!can_move(p, p.turn()))
                 return ply - WIN;
             const bool danger = (!distance || (!p.king() && distance < 12)) && pos::is_threat(p);
             if (distance == 0 && danger)
-                return pvs(s, 1, a, b, ply, 0, pv, false);
+                return pvs<Guard>(s, 1, a, b, ply, 0, pv, false);
             {
                 best = assess(p);
                 if (best >= b)
@@ -285,7 +365,10 @@ struct Worker {
         }
         for (auto m : moves) {
             PV child;
-            int v = -qsearch(State(s, m), -b, -a, ply + 1, distance + 1, child);
+            State next(s, m);
+            const int depth = checkDiversion ? diversionDepth(s, m, next.p) : 0;
+            int v = depth ? -pvs<Guard>(next, depth, -b, -a, ply + 1, move::index(m, p), child)
+                          : -qsearch<Guard>(next, -b, -a, ply + 1, distance + 1, child);
             if (v > best) {
                 best = v;
                 if (v > a && v < b)
@@ -345,13 +428,14 @@ struct Worker {
         return false;
     }
 
+    template <bool Guard = false>
     int pvs(const State& s, int d, int a, int b, int ply, int prev, PV& pv, bool pruning = true,
             Move exclude = move::None) {
         pv.n = 0;
         if (s.quiet >= 4 && s.repetition())
             return team.draw(s.p);
         if (d <= 0)
-            return qsearch(s, a, b, ply, 0, pv);
+            return qsearch<Guard>(s, a, b, ply, 0, pv);
         tick();
         const Pos& p = s.p;
         if (!p.side(p.turn()))
@@ -421,7 +505,7 @@ struct Worker {
             const int margin = 9 * d + 2, threshold = b + margin;
             if (!(h.bound == Upper && h.depth >= d * 2 / 5 && h.value < threshold)) {
                 PV trial;
-                int value = pvs(s, d * 2 / 5, threshold - 1, threshold, ply, prev, trial, false);
+                int value = pvs<Guard>(s, d * 2 / 5, threshold - 1, threshold, ply, prev, trial, false);
                 if (value >= threshold)
                     return min(7999, value - margin);
             }
@@ -443,10 +527,16 @@ struct Worker {
                 abs(h.value) < 7700) {
                 PV trial;
                 int cut = h.value - 32;
-                if (pvs(s, (d - 1) / 2, cut - 1, cut, ply, prev, trial, false, m) < cut)
+                if (pvs<Guard>(s, (d - 1) / 2, cut - 1, cut, ply, prev, trial, false, m) < cut)
                     ++extra;
             }
             State child(s, m);
+            if (Guard && root) {
+                exposed = 0;
+                for (const auto& trade : team.exposed)
+                    if (trade.first == m)
+                        exposed = trade.second;
+            }
             // Search a potential breakthrough before reducing it. A man that
             // reaches the penultimate row cannot repeat that step.
             bool runner = tactical && !capture && !extra && !p.king() &&
@@ -459,7 +549,12 @@ struct Worker {
             if (specialist && ply <= 5 && (wide || ply <= 3) && d >= 3 && !extra && !capture &&
                 !p.king() && pos::is_capture(child.p) && hasShot(child.p, p.turn(), 2, 0, 10))
                 extra = 4;
-            const int next = d - 1 + extra;
+            int next = d - 1 + extra;
+            // Use the same floor after a forced jump in the ordinary search.
+            // A longer existing search keeps its depth without stacking bonuses.
+            if (Guard && capture && moves.size() == 1 && !root && ply <= diversionPly &&
+                next < 2 * diversionSteps && (exposed & (1 << p.turn())))
+                next = max(next, diversionDepth(s, m, child.p));
             int reduction = 0;
             if (seen >= (wide ? 3 : 1) && d >= 2 && !capture && !move::is_promotion(m, p) &&
                 !extra) {
@@ -492,11 +587,11 @@ struct Worker {
             int bonus = root ? team.difficulty[code] : 0;
             const int lo = a - bonus, hi = b - bonus;
             if (!seen)
-                val = -pvs(child, next, -hi, -lo, ply + 1, code, sub, pruning);
+                val = -pvs<Guard>(child, next, -hi, -lo, ply + 1, code, sub, pruning);
             else {
-                val = -pvs(child, next - reduction, -lo - 1, -lo, ply + 1, code, sub, pruning);
+                val = -pvs<Guard>(child, next - reduction, -lo - 1, -lo, ply + 1, code, sub, pruning);
                 if (val > lo && (reduction || (wide && val < hi)))
-                    val = -pvs(child, next, -hi, -lo, ply + 1, code, sub, pruning);
+                    val = -pvs<Guard>(child, next, -hi, -lo, ply + 1, code, sub, pruning);
             }
             if (abs(val) < 7990)
                 val += bonus;
@@ -586,7 +681,9 @@ struct Worker {
                 int lo = max(-INF, last.score - delta), hi = min(INF, last.score + delta);
                 int value;
                 for (;;) {
-                    value = pvs(s, d, lo, hi, 0, 0, pv);
+                    // Keep the common search free of diversion checks.
+                    value = team.exposed.empty() ? pvs(s, d, lo, hi, 0, 0, pv)
+                                                 : pvs<true>(s, d, lo, hi, 0, 0, pv);
                     if (pv.n && value > lo)
                         rootBest = pv.line[0];
                     if (value > lo && value < hi)
@@ -792,6 +889,7 @@ inline Result choose(const State& s, const Limits& limit) {
                 return instant(m, v, "book");
         }
     }
+    team.findExposedTrades(p);
     cache.age = (cache.age + 1) & 255;
     vector<unique_ptr<Worker>> workers;
     vector<thread> helpers;

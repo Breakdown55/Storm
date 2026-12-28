@@ -97,6 +97,37 @@ quit
     assert 'pv="40-34' in info and 'done move=40-34' in reply, reply
 
 
+def check_forced_guard_trade():
+    # 9-14 20x9 4x13 gives up Black's last back-row guard. White can
+    # later offer 34-30 to draw 24 away and clear the route for 25-20.
+    # Several defenses work. Only rule out the risky exchange here.
+    cases = [
+        ('Beeebebebbeeeeeebebbwebeeebeeeweeeeeeeeweweweewwwwe', '9-14'),
+        ('Webbbbeebebebeeeeeeeebeeeweeewebwweweeeeeewweweweee', '42-37'),
+    ]
+    for board, trade in cases:
+        commands = f'''hub
+set-param name=threads value=1
+set-param name=book value=false
+set-param name=bb-size value=0
+set-param name=tt-size value=20
+init
+new-game
+pos pos={board}
+state
+level nodes=1600000
+go analyze
+state
+quit
+'''
+        reply = run('hub', commands=commands)
+        assert 'error' not in reply.lower(), reply
+        legal = re.search(r'legal="([^"]+)"', reply).group(1).split()
+        chosen = re.search(r'done move=(\S+)', reply).group(1)
+        assert trade in legal and chosen in legal and chosen != trade, reply
+        assert 'nodes=1600000 ' in reply, reply
+
+
 def check_studies():
     # These positions have different best replies just one move apart.
     # Reversing the board and swapping colors should reverse each move.
@@ -196,6 +227,7 @@ quit
     check_move_effects()
     check_pattern_scores()
     check_interrupted_search()
+    check_forced_guard_trade()
     check_studies()
     check_node_limits(legal)
     print('Position counts, Hub identity, evaluation, moves, studies and node limits passed.')
