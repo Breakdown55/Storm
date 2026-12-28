@@ -4,14 +4,16 @@ Storm is a 10×10 international draughts engine based on [Scan 3.1](https://gith
 
 ## Storm 1.0 results
 
-Storm played both colors of 79 openings at each time control. Both engines used 16 threads and eight-piece endgame tables.
+Storm (`bce2079`) played both colors of 79 openings at each time control. Both engines used 16 threads and eight-piece endgame tables.
 
 | Opponent | Time per move | Wins | Draws | Losses | Points | Games |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| [Kingsrow 1.63][kr] | 100 ms | 4 | 152 | 2 | 160–156 | [PDN](results/1.0/kingsrow-100-4.pdn) |
-| [Kingsrow 1.63][kr] | 250 ms | 0 | 155 | 3 | 155–161 | [PDN](results/1.0/kingsrow-250-4.pdn) |
-| [Kingsrow 1.63][kr] | 500 ms | 1 | 154 | 3 | 156–160 | [PDN](results/1.0/kingsrow-500-4.pdn) |
-| **Total** | | **5** | **461** | **8** | **471–477** | **474** |
+| [Kingsrow 1.63][kr] | 100 ms | 5 | 152 | 1 | 162–154 | [PDN](results/1.0/kingsrow-100-5.pdn) |
+| [Kingsrow 1.63][kr] | 250 ms | 1 | 157 | 0 | 159–157 | [PDN](results/1.0/kingsrow-250-5.pdn) |
+| [Kingsrow 1.63][kr] | 500 ms | 0 | 156 | 2 | 156–160 | [PDN](results/1.0/kingsrow-500-5.pdn) |
+| **Total** | | **6** | **465** | **3** | **477–471** | **474** |
+
+Storm scored 50.32%. Only nine games were decisive, too few to establish a clear advantage.
 
 In an earlier [100 ms match](results/1.0/scan-100.pdn) against [Scan 3.1](https://github.com/rhalbersma/scan), Storm won 6 games, drew 152 and lost none.
 
