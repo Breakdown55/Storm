@@ -11,6 +11,12 @@ Storm targets 64-bit Windows and an x86-64-v3 CPU with AVX2 and BMI2. Install Mi
 
 Use `./build.ps1 -EngineOnly` to skip the desktop board or `-BoardOnly` to rebuild just the interface. Close Storm before rebuilding. Keep both executables next to the `data` directory. To run the smoke tests with Python 3, use `python tests/smoke.py`.
 
+### Optional profile-guided build
+
+Run `./build.ps1 -EngineOnly -PGO` to let GCC optimize the engine using search profiles. The script builds an instrumented engine, searches the included study positions with the book and tablebases off, then rebuilds `Storm.exe` using the measured execution counts. Each run keeps its own counters in a separate directory under `build`. The evaluation weights stay unchanged.
+
+This option was tested with MinGW-w64 GCC 15.2. It improved throughput in local 16-thread tests and was slightly slower with one thread. Search depth and playing strength can vary. Run `./build.ps1 -EngineOnly` without the switch to return to the standard build.
+
 ## Playing
 
 The board opens with you as White. Click a piece and one of its highlighted destinations. The board asks which route to use if more than one capture path reaches the same square. Mode switches sides or opens the analysis board. Game tools changes the thread count, loads a position in FEN and copies a game in PDN.
