@@ -156,11 +156,19 @@ sealed class Hub : IDisposable
 
 sealed class Board : Form
 {
-    const int W = 1112, H = 822, BX = 40, BY = 130, S = 64, RX = 718;
+    const int W = 1330, H = 816, CompactWidth = 1100, BY = 70, S = 72, Extent = 10 * S;
+    int BX, RX, sideWidth;
+    bool compact;
     const string Start = "Wbbbbbbbbbbbbbbbbbbbbeeeeeeeeeewwwwwwwwwwwwwwwwwwww";
-    static readonly Color Bg = C(0x101c1d), Panel = C(0x1a2b2c), Raised = C(0x263b3b),
-                          Line = C(0x344948), TextColor = C(0xf5f4e9), Muted = C(0xa3b9b6),
-                          Lime = C(0xc5f17d), Dark = C(0x112120);
+    static readonly Color Bg = C(0xf2f1ef), Panel = Color.White, Raised = C(0xf5f5f4),
+                          Line = C(0xe2e1de), TextColor = C(0x373735), Muted = C(0x696966),
+                          Blue = C(0x246fba), HoverTint = C(0xd7e9f9), Green = C(0x508622);
+    Bitmap wood;
+    int held, markStart, scrollRow = -1, visibleRows, resumeMode;
+    bool dragging, deselect;
+    PointF pointer, pressed;
+    RectangleF historyBounds;
+    readonly Dictionary<int, Color> marks = new Dictionary<int, Color>();
     readonly string[] Modes =
         File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "scan31.exe"))
             ? new[] { "Play as White", "Play as Black", "Analysis board", Brand.Name + " vs Scan",
@@ -332,6 +340,16 @@ sealed class Board : Form
         };
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && wood != null)
+        {
+            wood.Dispose();
+            wood = null;
+        }
+        base.Dispose(disposing);
+    }
+
     async Task StartSession()
     {
         engine = new Hub(Brand.Name);
@@ -391,6 +409,9 @@ sealed class Board : Form
 
     void Sync(string state)
     {
+        marks.Clear();
+        scrollRow = -1;
+        CancelGesture();
         position = Hub.Field(state, "pos");
         fen = Hub.Field(state, "fen");
         status = Hub.Field(state, "status");
@@ -631,6 +652,7 @@ sealed class Board : Form
     async Task Reset(int setting, string from = "pos start")
     {
         string data = await Task.Run(() => engine.State(from));
+        resumeMode = setting == 2 ? 0 : setting;
         mode = setting;
         setup = from;
         history.Clear();
@@ -711,8 +733,17 @@ sealed class Board : Form
 
     async void Act(string id)
     {
+        if (id == "first")
+            id = "to0";
+        if (id == "back")
+            id = "to" + (ply - 1);
+        if (id == "forward")
+            id = "to" + (ply + 1);
+        if (id == "last")
+            id = "to" + history.Count;
         if (id == "flip")
         {
+            CancelGesture();
             flipped = !flipped;
             Invalidate();
             return;
@@ -757,8 +788,20 @@ sealed class Board : Form
             }
             else if (id == "commit")
                 await PlayTurn(preview);
-            else if (id == "mode")
+            else if (id == "mode" || id == "sideMode")
                 ShowChoices(Modes, i => Act("set" + i));
+            else if (id == "analysis")
+            {
+                if (mode != 2)
+                {
+                    resumeMode = mode;
+                    mode = 2;
+                }
+                else
+                    mode = resumeMode;
+                selected = 0;
+                EraseStats();
+            }
             else if (id == "new")
                 await Reset(mode);
             else if (id == "speed")
@@ -896,17 +939,6 @@ sealed class Board : Form
         }
     }
 
-    void Stroke(Color colour, float x, float y, float w, float h, float radius = 0, float width = 1)
-    {
-        using (var pen = new Pen(colour, width))
-        {
-            if (radius == 0)
-                g.DrawRectangle(pen, x, y, w, h);
-            else
-                using (var p = Round(x, y, w, h, radius)) g.DrawPath(pen, p);
-        }
-    }
-
     void Circle(Color c, float x, float y, float r)
     {
         using (var b = new SolidBrush(c)) g.FillEllipse(b, x - r, y - r, 2 * r, 2 * r);
@@ -939,69 +971,183 @@ sealed class Board : Form
         hits[id] = new RectangleF(x, y, w, h);
     }
 
-    void Btn(string id, string label, int x, int y, int w, int h, bool primary = false,
-             bool enabled = true)
+    void Card(int x, int y, int w, int h)
     {
-        bool over = hover == id && enabled;
-        Color bg = primary ? (over ? C(0xd6ffa0) : Lime) : (over ? C(0x355050) : Raised);
+        Box(Color.FromArgb(10, 35, 27, 16), x - 2, y, w + 4, h + 4, 6);
+        Box(Color.FromArgb(16, 35, 27, 16), x - 1, y, w + 2, h + 2, 5);
+        Box(Panel, x, y, w, h, 4);
+    }
+
+    void DrawIcon(string symbol, int x, int y, int size, Color color)
+    {
+        if (symbol == "clock")
+        {
+            Ring(color, x, y, 8, 1.5f);
+            using (var pen = new Pen(color, 1.5f))
+                g.DrawLines(pen, new[] { new Point(x, y - 5), new Point(x, y), new Point(x + 4, y + 2) });
+            return;
+        }
+        T(symbol, x - 16, y - 16, 32, 32, size, color, false, 1, "Segoe MDL2 Assets");
+    }
+
+    void Button(string id, string label, int x, int y, int w, int h, bool primary, bool enabled,
+                string symbol = "")
+    {
+        bool over = enabled && hover == id;
         if (enabled)
             Hit(id, x, y, w, h);
-        Box(enabled ? bg : Panel, x, y, w, h, 9);
-        T(label, x, y - 1, w, h, primary ? 16 : 14, enabled ? (primary ? Dark : TextColor) : Muted,
-          true, 1);
+        Color ink = !enabled ? C(0xa4a4a0) : primary ? Color.White : over ? Blue : TextColor;
+        Color fill = primary && enabled ? (over ? C(0x185f9f) : Blue) : over ? HoverTint : Raised;
+        Box(fill, x, y, w, h, 3);
+        if (symbol != "")
+        {
+            int center = x + w / 2;
+            using (var font = new Font("Segoe UI", 15, FontStyle.Bold, GraphicsUnit.Pixel))
+                center -= (int)(g.MeasureString(label, font).Width / 2) + 4;
+            DrawIcon(symbol, center, y + h / 2, 16, ink);
+        }
+        T(label, x + (symbol == "" ? 0 : 20), y - 1, w - (symbol == "" ? 0 : 20), h,
+          15, ink, true, 1);
     }
 
-    void NavIcon(string id, string symbol, int x, int y, bool enabled = true)
+    void Choice(string id, string label, string symbol, int x, int y, int w, int h)
     {
-        if (enabled)
-            Hit(id, x, y, 34, 34);
-        if (hover == id && enabled)
-            Box(Raised, x, y, 34, 34, 7);
-        T(symbol, x, y - 2, 34, 34, 18, enabled ? TextColor : Line, false, 1, "Segoe MDL2 Assets");
+        if (!busy)
+            Hit(id, x, y, w, h);
+        bool over = !busy && hover == id;
+        if (over)
+            Box(HoverTint, x, y, w, h);
+        int indent = symbol == "" ? 10 : 43;
+        if (symbol != "")
+            DrawIcon(symbol, x + 23, y + h / 2, 18, over ? Blue : Muted);
+        T(label, x + indent, y - 1, w - indent - 24, h, 16, over ? Blue : TextColor);
+        DrawIcon("\uE70D", x + w - 18, y + h / 2, 12, Muted);
     }
 
-    void Choice(string id, string label, int x, int y, int w)
+    void Tab(string id, string label, int x, int w, bool current, bool menu)
     {
-        Hit(id, x, y, w, 42);
-        Box(hover == id ? C(0x355050) : Raised, x, y, w, 42, 8);
-        T(label, x + 11, y - 1, w - 35, 42, 15, TextColor, true);
-        T("\uE70D", x + w - 30, y, 24, 42, 11, Muted, false, 1, "Segoe MDL2 Assets");
+        if (!busy)
+            Hit(id, x, 0, w, 52);
+        bool over = hover == id && !busy;
+        if (over)
+            Box(Color.FromArgb(120, Color.White), x, 0, w, 51);
+        if (current)
+            Box(Blue, x + 5, 49, w - 10, 3);
+        T(label, x, 0, w - (menu ? 14 : 0), 51, 14, current || over ? Blue : TextColor, true, 1);
+        if (menu)
+            DrawIcon("\uE70D", x + w - 16, 26, 10, Muted);
+    }
+
+    void Header(int width)
+    {
+        // A small bolt forms the Storm mark. Every navigation item works locally.
+        Point[] bolt = { new Point(34, 9), new Point(19, 29), new Point(30, 29),
+                         new Point(25, 44), new Point(45, 21), new Point(33, 21),
+                         new Point(41, 9) };
+        using (var brush = new SolidBrush(Blue)) g.FillPolygon(brush, bolt);
+        T(Brand.Name, 46, -2, 106, 53, 31, TextColor, false, 0, "Segoe UI Semibold");
+        Tab("mode", "PLAY", 165, 84, mode != 2, true);
+        Tab("analysis", mode == 2 ? "BACK TO PLAY" : "ANALYSIS", 255, 138, mode == 2, false);
+        Tab("options", "TOOLS", 399, 94, false, true);
+        int right = width - 20;
+        Hit("flip", right - 258, 6, 118, 40);
+        Color ink = hover == "flip" ? Blue : TextColor;
+        DrawIcon("\uE8AB", right - 241, 26, 17, ink);
+        T("Flip board", right - 226, 4, 92, 42, 16, ink);
+        Button("new", "New game", right - 132, 7, 132, 37, true, !busy, "\uE710");
+    }
+
+    // Create an original maple and walnut surface once per window. A slow wave
+    // bends the fine horizontal grain, with a different cut on each square.
+    static Bitmap WoodSurface()
+    {
+        var image = new Bitmap(Extent, Extent, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        var pixels = new int[Extent * Extent];
+        var random = new Random(3742);
+        for (int row = 0; row < 10; ++row)
+        for (int col = 0; col < 10; ++col)
+        {
+            bool light = (row + col) % 2 == 0;
+            Color tone = light ? C(0xe8c79d) : C(0xba7743);
+            var grain = new double[S + 24];
+            for (int i = 0; i < grain.Length; i++)
+                grain[i] = (random.NextDouble() - .5) * 13;
+            double phase = random.NextDouble() * 30;
+            double shade = random.NextDouble() * 6 - 3;
+            for (int x = 0; x < S; x++)
+            {
+                double bend = 10 + 1.8 * Math.Sin(x * .044 + phase) + .45 * Math.Sin(x * .11 + phase);
+                for (int y = 0; y < S; y++)
+                {
+                    double v = y + bend;
+                    int i = (int)v;
+                    double line = grain[i] + (v - i) * (grain[i + 1] - grain[i]);
+                    double band = 2.5 * Math.Sin(phase + v * .24) + 1.8 * Math.Sin(phase + v * 1.6);
+                    int d = (int)(shade + .72 * line + band + 10 * (random.NextDouble() - .5));
+                    pixels[(row * S + y) * Extent + col * S + x] =
+                        ((tone.R + d) << 16) | ((tone.G + d) << 8) | (tone.B + d);
+                }
+            }
+        }
+        var data = image.LockBits(new Rectangle(0, 0, Extent, Extent),
+                                  System.Drawing.Imaging.ImageLockMode.WriteOnly, image.PixelFormat);
+        try
+        {
+            System.Runtime.InteropServices.Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+        }
+        finally
+        {
+            image.UnlockBits(data);
+        }
+        return image;
+    }
+
+    void Disc(float x, float y, float r, bool white)
+    {
+        float h = r * .48f, thickness = r * .36f;
+        Color edge = white ? C(0x59544e) : C(0x151310);
+        using (var side = new LinearGradientBrush(new PointF(x - r - 1, y),
+                                                  new PointF(x + r + 1, y), Color.Black, Color.White))
+        using (var rim = new Pen(edge, Math.Max(.75f, r / 32)))
+        using (var body = new GraphicsPath())
+        {
+            var stops = new ColorBlend(5);
+            stops.Positions = new float[] { 0, .18f, .53f, .82f, 1 };
+            stops.Colors = white
+                ? new[] { C(0xb3b2af), C(0xdfdedb), Color.White, C(0xf9f9f8), C(0xc6c5c2) }
+                : new[] { C(0x171717), C(0x030303), C(0x080808), C(0x444444), C(0x1c1c1c) };
+            side.InterpolationColors = stops;
+            body.AddArc(x - r, y - h, 2 * r, 2 * h, 180, 180);
+            body.AddArc(x - r, y + thickness - h, 2 * r, 2 * h, 0, 180);
+            body.CloseFigure();
+            g.FillPath(side, body);
+            g.DrawPath(rim, body);
+            g.FillEllipse(white ? Brushes.White : Brushes.Black, x - r, y - h, 2 * r, 2 * h);
+            rim.Color = white ? C(0x605c57) : C(0x77736f);
+            g.DrawEllipse(rim, x - r, y - h, 2 * r, 2 * h);
+        }
     }
 
     void Piece(float x, float y, float r, bool white, bool king)
     {
-        Color low = white ? C(0xb9b5a2) : C(0x080f12);
-        Color face = white ? C(0xfffdf1) : C(0x3b494d);
-        Color baseC = white ? C(0xe2dfcc) : C(0x131f23);
-        Color groove = white ? C(0xb7b39e) : C(0x0d1719);
-        Color high = white ? C(0xfffef6) : C(0x536469);
-        Circle(Color.FromArgb(65, 0, 0, 0), x + 1, y + r * .14f, r * 1.055f);
-        Circle(low, x, y + r * .1f, r);
-        Ring(white ? C(0x777e70) : C(0x0c1a1e), x, y + r * .1f, r, 1);
-        if (king)
-        {
-            Ring(C(0xd9b361), x, y + 2, r - 1, 2);
-            y -= 3;
-        }
-        y -= 1;
-        using (var br = new LinearGradientBrush(new PointF(x - r * .55f, y - r),
-                                                new PointF(x + r * .4f, y + r), face, baseC))
-            g.FillEllipse(br, x - r, y - r, r * 2, r * 2);
-        Ring(high, x, y - .4f, r - 1, 1.5f);
-        if (r < 13)
+        float face = y - r * .12f;
+        using (var shadow = new SolidBrush(Color.FromArgb(45, 39, 19, 6)))
+            g.FillEllipse(shadow, x - r, face, r * 2.05f, r * .91f);
+        Disc(x, face, r, white);
+        if (!king)
             return;
-        Ring(groove, x, y, r * .78f, 1.5f);
-        Ring(high, x, y + 1, r * .73f, 1);
-        Ring(groove, x, y - .5f, r * .62f, .9f);
-        if (king)
+        face -= r * .40f;
+        Disc(x, face, r, white);
+        using (var pen = new Pen(white ? C(0x87540e) : C(0xffda82), r * .064f))
         {
-            PointF[] crown = { new PointF(x - 12, y - 7), new PointF(x - 6, y - 2),
-                               new PointF(x, y - 10),     new PointF(x + 6, y - 2),
-                               new PointF(x + 12, y - 7), new PointF(x + 8, y + 5),
-                               new PointF(x - 8, y + 5) };
-            Color gold = white ? C(0x946320) : C(0xffda83);
-            using (var br = new SolidBrush(gold)) g.FillPolygon(br, crown);
-            Box(gold, x - 8, y + 7, 16, 2);
+            float z = r * .44f;
+            pen.LineJoin = LineJoin.Round;
+            g.DrawPolygon(pen, new PointF[] {
+                new PointF(x-z, face-z*.35f), new PointF(x-z*.45f, face+z*.03f),
+                new PointF(x, face-z*.53f), new PointF(x+z*.45f, face+z*.03f),
+                new PointF(x+z, face-z*.35f), new PointF(x+z*.7f, face+z*.35f),
+                new PointF(x-z*.7f, face+z*.35f)
+            });
         }
     }
 
@@ -1012,177 +1158,311 @@ sealed class Board : Form
                           BY + (flipped ? 9 - r : r) * S + S / 2);
     }
 
+    void Arrow(PointF[] points, Color ink)
+    {
+        if (points.Length < 2)
+            return;
+        using (var pen = new Pen(ink, 8))
+        using (var tip = new AdjustableArrowCap(4, 4.2f, true))
+        {
+            pen.LineJoin = LineJoin.Round;
+            pen.StartCap = LineCap.Round;
+            pen.CustomEndCap = tip;
+            g.DrawLines(pen, points);
+        }
+    }
+
+    void Annotation(int from, int to, Color color)
+    {
+        PointF a = Center(from), b = Center(to);
+        if (from == to)
+            Ring(color, a.X, a.Y, S / 2f - 3, 5);
+        else
+            Arrow(new[] { a, b }, color);
+    }
+
     void DrawBoard()
     {
-        Box(C(0x081011), BX - 6, BY - 4, 652, 652, 11);
-        Box(C(0x304543), BX - 5, BY - 5, 650, 650, 10);
+        for (int i = 6; i > 0; i--)
+            Box(Color.FromArgb(8, 55, 36, 17), BX - i, BY - i + 2, Extent + 2 * i, Extent + 2 * i, 4);
+        if (wood == null)
+            wood = WoodSurface();
         var state = g.Save();
-        using (var border = Round(BX, BY, 640, 640, 6)) g.SetClip(border);
-        g.SmoothingMode = SmoothingMode.None;
-        Box(C(0xd8dfc9), BX, BY, 640, 640);
+        g.SetClip(new Rectangle(BX, BY, Extent, Extent));
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.DrawImage(wood, BX, BY, Extent, Extent);
+        g.PixelOffsetMode = PixelOffsetMode.Default;
         string last = ply == 0 ? "" : history[ply - 1];
         for (int sq = 1; sq <= 50; sq++)
         {
             var p = Center(sq);
-            bool hint = preview != "" && (From(preview) == sq || To(preview) == sq);
             bool played = last != "" && (From(last) == sq || To(last) == sq);
-            Color tile = selected == sq || hint ? C(0x99bd64) : played ? C(0x829754) : C(0x597875);
-            Box(tile, p.X - 32, p.Y - 32, 64, 64);
-            Hit("sq" + sq, p.X - 32, p.Y - 32, 64, 64);
-        }
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        for (int sq = 1; sq <= 50; sq++)
-        {
-            var p = Center(sq);
-            char v = position[sq];
-            if (coords)
-                T(sq.ToString(), p.X - 32, p.Y - 32, 21, 14, 10.5f, C(0xeaf2d9), true, 0);
             bool target = selected > 0 && legal.Any(m => From(m) == selected && To(m) == sq);
-            if (hover == "sq" + sq && Human && !busy && (legal.Any(m => From(m) == sq) || target))
-                Stroke(Lime, p.X - 30, p.Y - 30, 60, 60, 4, 2);
-            if (v != 'e')
-                Piece(p.X, p.Y + .8f, 25, Char.ToUpperInvariant(v) == 'W', Char.IsUpper(v));
-            if (selected == sq || target && v != 'e')
-                Ring(Lime, p.X, p.Y, 28, 3);
-            if (target && v == 'e')
-            {
-                Circle(C(0x344e44), p.X, p.Y, 11);
-                Circle(Lime, p.X, p.Y, 8);
-            }
+            bool over = hover == "sq" + sq && Human && !busy && Playing;
+            float x = p.X - S / 2, y = p.Y - S / 2;
+            Hit("sq" + sq, x, y, S, S);
+            if (played)
+                Box(Color.FromArgb(122, 165, 188, 0), x, y, S, S);
+            if (selected == sq)
+                Box(Color.FromArgb(128, 28, 122, 55), x, y, S, S);
+            else if (over && (target || legal.Any(m => From(m) == sq)))
+                Box(Color.FromArgb(target ? 105 : 43, 23, 102, 26), x, y, S, S);
+            if (target && !over)
+                Circle(Color.FromArgb(116, 18, 73, 28), p.X, p.Y, 11);
+            char v = position[sq];
+            if (v != 'e' && !(dragging && held == sq))
+                Piece(p.X, p.Y + 2, S * .445f, Char.ToUpperInvariant(v) == 'W', Char.IsUpper(v));
         }
         if (preview != "")
         {
             int i = Array.IndexOf(legal, preview);
             if (i >= 0)
             {
-                var pts = routes[i].Split('-', 'x').Select(a => Center(int.Parse(a))).ToArray();
-                using (var pen = new Pen(Color.FromArgb(225, 201, 255, 105), 5))
-                {
-                    pen.LineJoin = LineJoin.Round;
-                    pen.StartCap = LineCap.Round;
-                    using (var tip = new AdjustableArrowCap(4.4f, 5, true))
-                    {
-                        pen.CustomEndCap = tip;
-                        g.DrawLines(pen, pts);
-                    }
-                }
+                var route = routes[i].Split('-', 'x').Select(a => Center(int.Parse(a))).ToArray();
+                Arrow(route, Color.FromArgb(188, 20, 116, 31));
             }
         }
+        foreach (var mark in marks)
+            Annotation(mark.Key / 100, mark.Key % 100, mark.Value);
+        int end = SquareAt(pointer);
+        if (markStart > 0 && end > 0)
+            Annotation(markStart, end, MarkColor());
+        if (dragging && held > 0)
+        {
+            char v = position[held];
+            Piece(pointer.X, pointer.Y, S * .46f, Char.ToUpperInvariant(v) == 'W', Char.IsUpper(v));
+        }
         g.Restore(state);
+        if (coords)
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                int row = flipped ? 46 - 10 * i : 5 + 10 * i;
+                int col = flipped ? 5 - i : 46 + i;
+                T(row.ToString(), BX + Extent + 2, BY + (2 * i + .5f) * S - 11,
+                  25, 22, 13, Muted, true);
+                T(col.ToString(), BX + (2 * i + .5f) * S - 16, BY + Extent,
+                  32, 23, 13, Muted, true, 1);
+            }
+        }
+    }
+
+    void Setting(string id, string name, string value, int y)
+    {
+        bool edit = id != "" && !busy;
+        bool over = edit && hover == id;
+        if (edit)
+            Hit(id, 18, y, 228, 37);
+        if (over)
+            Box(HoverTint, 18, y, 228, 37);
+        T(name, 33, y, 94, 37, 15, Muted);
+        T(value, 123, y, 108, 37, 15, edit ? Blue : TextColor, false, 2);
+    }
+
+    void GameInfo()
+    {
+        Card(18, BY, 228, 172);
+        DrawIcon("\uE80A", 50, BY + 40, 27, TextColor);
+        T("International", 77, BY + 11, 166, 30, 20, TextColor, true);
+        T("10 × 10 draughts", 77, BY + 40, 166, 23, 15, Muted);
+        Box(Line, 18, BY + 78, 228, 1);
+        Choice("sideMode", Modes[mode], "\uE77B", 18, BY + 80, 228, 45);
+        Choice("speed", Times[clockIndex] + " s per move", "clock", 18, BY + 125, 228, 45);
+
+        Card(18, 262, 228, 244);
+        T(Brand.Name + " " + VersionLabel, 33, 262, 162, 50, 18, TextColor, true);
+        DrawIcon("\uE713", 220, 288, 17, Muted);
+        Box(Line, 18, 312, 228, 1);
+        Setting("evaluation", "Evaluation", EvalLabel, 315);
+        Setting("threads", "Threads", threads.ToString(), 352);
+        Setting("", "Hash", CacheLabel, 389);
+        Setting("", "Endgames", TableLabel(), 426);
+        Setting("study", "Openings", study == 0 ? "Rotate" : "Study " + study, 463);
+        if (info != "")
+            AnalysisInfo(18, 526, 228);
+    }
+
+    string TableLabel()
+    {
+        return engine == null ? "…" : engine.Pieces == 0 ? "Off" : engine.Pieces + " pieces";
+    }
+
+    void AnalysisInfo(int x, int y, int w)
+    {
+        Card(x, y, w, 150);
+        x += 15;
+        w -= 30;
+        if (info == "")
+        {
+            T(Brand.Name + " " + VersionLabel, x, y + 3, w, 42, 18, TextColor, true);
+            Box(Line, x, y + 46, w, 1);
+            T(EvalLabel + "   ·   " + ThreadLabel + "   ·   " + CacheLabel,
+              x, y + 54, w, 27, 15, TextColor);
+            T("Endgames   ·   " + TableLabel(), x, y + 82, w, 27, 15, Muted);
+            T(study == 0 ? "Rotating openings" : "Opening study " + study,
+              x, y + 110, w, 27, 15, Muted);
+            return;
+        }
+        string source = Hub.Field(info, "source");
+        string number = Hub.Field(info, "score");
+        double score;
+        if (source == "repertoire" || source == "experience" || source == "forced")
+            number = "";
+        else if (Double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out score))
+            number = Math.Abs(score) > 80 ? (score > 0 ? "Win" : "Loss")
+                     : score > 0 ? "+" + number : number;
+        T(lastEngine + "   ·   " + scoreSide, x, y, w - 60, 43, 15, TextColor, true);
+        T(number, x + w - 66, y, 66, 43, 19, Blue, true, 2, "Consolas");
+        Box(Line, x, y + 44, w, 1);
+        string[] pv = Words(Hub.Field(info, "pv"));
+        string depth = Hub.Field(info, "depth");
+        string detail = source == "ballot"       ? "Preset opening"
+                        : source == "trial"      ? "Recorded move"
+                        : source == "repertoire" ? "Opening study"
+                        : source == "experience" ? "Learned opening"
+                        : source == "book"       ? "Opening book"
+                        : source == "forced"     ? "Only move"
+                        : source == "table"         ? "Endgame table"
+                        : depth != ""            ? "Depth " + depth : "Search";
+        T(pv.Length > 0 ? Short(pv[0]) : "…", x, y + 47, 71, 38, 21, TextColor, true, 0, "Consolas");
+        T(detail, x + 72, y + 47, w - 72, 38, 14, Muted, false, 2);
+        T(string.Join("  ", pv.Skip(1).Take(compact ? 4 : 3).Select(Short)),
+          x, y + 85, w, 25, 15, TextColor, false, 0, "Consolas");
+        long nodes;
+        if (Int64.TryParse(Hub.Field(info, "nodes"), out nodes) && nodes > 0)
+            T(nodes.ToString("N0") + " nodes  ·  " + Hub.Field(info, "time") + " s",
+              x, y + 112, w, 26, 14, Muted);
     }
 
     void Player(bool white, int y)
     {
-        string name = white ? "White" : "Black";
-        string role = mode == 2              ? "Analysis"
-                      : mode >= 3            ? (white == (mode == 3) ? Brand.Name : "Scan 3.1")
-                      : white == (mode == 0) ? "You"
-                                             : Brand.Name;
-        int count = position.Skip(1).Count(ch => Char.ToUpperInvariant(ch) == (white ? 'W' : 'B'));
-        Piece(52, y, 10, white, false);
-        T(name, 70, y - 16, 60, 32, 16, TextColor, true);
-        T(role, 130, y - 16, 130, 32, 14, Muted);
-        if (Side == name && Playing)
-            Circle(Lime, QualityX(role), y + 1, 4);
-        T(count + (count == 1 ? " piece" : " pieces"), 560, y - 16, 120, 32, 14, Muted, false, 2);
+        string color = white ? "White" : "Black";
+        string player = mode == 2 ? color
+                        : mode < 2 ? (white == (mode == 0) ? "You" : Brand.Name)
+                        : white == (mode == 3) ? Brand.Name : "Scan 3.1";
+        int count = position.Skip(1).Count(c => Char.ToUpperInvariant(c) == color[0]);
+        bool turn = Playing && Side == color;
+        Card(RX, y, sideWidth, 55);
+        Disc(RX + 30, y + 24, 17, white);
+        T(player, RX + 60, y - 1, sideWidth - 155, 55, 19, TextColor, true);
+        T(count + (count == 1 ? " piece" : " pieces"), RX + sideWidth - 119, y, 85, 55,
+          15, Muted, false, 2);
+        if (turn)
+            Circle(Green, RX + sideWidth - 18, y + 28, 5);
     }
 
-    float QualityX(string role)
+    void NavIcon(string id, string symbol, int x, int y, bool enabled)
     {
-        return role == "You" ? 171 : role == Brand.Name ? 233 : role == "Analysis" ? 196 : 198;
+        enabled &= !busy;
+        if (enabled)
+            Hit(id, x, y, 44, 44);
+        if (enabled && hover == id)
+            Box(HoverTint, x, y, 44, 44, 2);
+        DrawIcon(symbol, x + 22, y + 22, 18, enabled ? TextColor : C(0xaaa9a6));
     }
 
-    void DrawHistory()
+    int RowCount()
     {
-        int x = RX, y = 519;
-        Box(Panel, x, y, 354, 280, 15);
-        T("Moves", x + 18, y + 8, 189, 35, 18, TextColor, true);
-        NavIcon("undo", "\uE7A7", x + 305, y + 9, ply > 0);
-        T("Undo", x + 246, y + 9, 60, 34, 13, Muted, false, 2);
-        if (ply > 0)
-            Hit("undo", x + 249, y + 9, 90, 34);
-        Box(Line, x + 19, y + 50, 316, 1);
-        if (!history.Any())
-        {
-            // Small vector timeline icon
-            for (int j = 0; j < 3; j++)
-            {
-                Circle(j == 1 ? Lime : Muted, x + 154, y + 94 + j * 10, 2.7f);
-                Box(j == 1 ? Lime : Muted, x + 163, y + 92 + j * 10, 33 - (j == 2 ? 9 : 0), 4, 2);
-            }
-            T("No moves yet", x, y + 128, 354, 28, 16, TextColor, true, 1);
-            T("Select a piece to begin.", x, y + 156, 354, 28, 14, Muted, false, 1);
-        }
-        else
-        {
-            int offset = BlackStart ? 1 : 0;
-            int total = (history.Count + 1 + offset) / 2;
-            int first = Math.Max(0, Math.Min(total - 5, (ply + offset - 1) / 2 - 2));
-            for (int j = 0; j < 5 && j + first < total; j++)
-            {
-                int row = first + j, yy = y + 58 + 32 * j;
-                T((row + 1) + ".", x + 14, yy, 43, 30, 14, Muted, false, 1, "Consolas");
-                for (int col = 0; col < 2; col++)
-                {
-                    int index = row * 2 + col - offset;
-                    if (index < 0 || index >= history.Count)
-                        continue;
-                    int xx = x + 60 + col * 137;
-                    string id = "at" + (index + 1);
-                    Hit(id, xx, yy, 132, 30);
-                    bool current = ply == index + 1;
-                    if (current || hover == id)
-                        Box(current ? C(0x394e39) : Raised, xx, yy, 132, 30, 6);
-                    string p =
-                        paths[index].Length > 14 ? Short(history[index]) : Label(paths[index]);
-                    T(p, xx + 10, yy - 1, 119, 30, 15,
-                      current ? Lime : (index >= ply ? Muted : TextColor), current, 0, "Consolas");
-                }
-            }
-        }
-        Box(Line, x + 19, y + 223, 316, 1);
-        NavIcon("to0", "\uE892", x + 12, y + 234, ply > 0);
-        NavIcon("to" + (ply - 1), "\uE76B", x + 63, y + 234, ply > 0);
-        T(ply + "  /  " + history.Count, x + 99, y + 233, 156, 36, 14, Muted, true, 1, "Consolas");
-        NavIcon("to" + (ply + 1), "\uE76C", x + 257, y + 234, ply < history.Count);
-        NavIcon("to" + history.Count, "\uE893", x + 307, y + 234, ply < history.Count);
+        if (history.Count == 0)
+            return 0;
+        return (history.Count + (BlackStart ? 2 : 1)) / 2;
     }
 
-    void PanelContent()
+    void DrawHistory(int y, int h)
     {
-        int x = RX;
-        T("MODE", x + 1, 86, 200, 23, 12, Muted, true);
-        T("MOVE TIME", x + 238, 86, 116, 23, 12, Muted, true);
-        Choice("mode", Modes[mode], x, 115, 224);
-        Choice("speed", Times[clockIndex] + " sec", x + 236, 115, 118);
-        Box(Panel, x, 177, 354, 324, 15);
-        Circle(Lime, x + 25, 210, 4.5f);
-        T(Title, x + 38, 189, 304, 40, 22, TextColor, true);
-        string desc = message;
-        if (desc == "")
+        int x = RX, w = sideWidth;
+        Card(x, y, w, h);
+        T("Moves", x + 15, y, 94, 45, 17, TextColor, true);
+        Button("undo", "Undo", x + w - 163, y + 6, 70, 33, false, !busy && ply > 0);
+        Button("pdn", "Copy PDN", x + w - 89, y + 6, 83, 33, false, !busy && ply > 0);
+        Box(Line, x, y + 45, w, 1);
+        historyBounds = new RectangleF(x, y + 46, w, h - 93);
+        const int rowHeight = 32;
+        visibleRows = (int)historyBounds.Height / rowHeight;
+        int offset = BlackStart ? 1 : 0;
+        int first = scrollRow >= 0 ? scrollRow : (ply + offset - 1) / 2 - visibleRows / 2;
+        first = Math.Max(0, Math.Min(RowCount() - visibleRows, first));
+        scrollRow = first;
+        if (history.Count == 0)
         {
-            if (!Playing)
-                desc = status == "white" || status == "black" ? "No legal moves left"
-                       : status == "repetition"               ? "Threefold repetition"
-                       : status == "25-move"                  ? "25 moves by each side"
-                                                              : "Endgame move limit";
-            else if (thinking)
-                desc = "Searching for " + Side.ToLowerInvariant() + "   ·   " + ThreadLabel;
-            else if (selected > 0)
-                desc = "Choose a highlighted destination.";
-            else if (legal.Length > 0 && legal[0].Contains("x"))
+            int mid = y + h / 2;
+            int cx = x + w / 2;
+            Ring(Muted, cx - 10, mid - 17, 5, 2);
+            using (var pen = new Pen(Muted, 2))
             {
-                int n = legal[0].Split('x').Length - 2;
-                desc = "Capture required   ·   " + n + (n == 1 ? " piece" : " pieces");
+                pen.EndCap = LineCap.ArrowAnchor;
+                g.DrawLine(pen, cx - 5, mid - 22, cx + 12, mid - 39);
             }
-            else
-                desc = legal.Length + " legal moves" +
-                       (wdl == "" ? ""
-                                  : "   ·   Table " + (wdl == "0"   ? "draw"
-                                                       : wdl == "1" ? "win"
-                                                                    : "loss"));
+            T("No moves yet", x, mid - 4, w, 26, 17, TextColor, true, 1);
+            string help = !Playing ? Title : Human ? "Select a piece to begin." : "Waiting for " + Side + ".";
+            T(help, x, mid + 22, w, 25, 15, Muted, false, 1);
         }
-        T(desc, x + 18, 229, 322, 24, 14, Muted);
+        for (int j = 0; j < visibleRows && first + j < RowCount(); j++)
+        {
+            int row = first + j, yy = y + 46 + j * rowHeight;
+            if (row % 2 == 0)
+                Box(Raised, x, yy, w, rowHeight);
+            T((row + 1) + ".", x, yy, 46, rowHeight, 14, Muted, false, 1);
+            for (int col = 0; col < 2; col++)
+            {
+                int index = row * 2 + col - offset;
+                if (index < 0 || index >= history.Count)
+                    continue;
+                int cellWidth = (w - 48) / 2, xx = x + 46 + col * cellWidth;
+                string id = "at" + (index + 1);
+                if (!busy)
+                    Hit(id, xx, yy, cellWidth, rowHeight);
+                bool activeMove = ply == index + 1;
+                if (activeMove || hover == id)
+                    Box(activeMove ? Blue : HoverTint, xx, yy, cellWidth, rowHeight);
+                string move = paths[index].Length > 11 ? Short(history[index]) : Label(paths[index]);
+                T(move, xx + 8, yy, cellWidth - 8, rowHeight, 16,
+                  activeMove ? Color.White : index >= ply ? Muted : TextColor, activeMove);
+            }
+        }
+        if (RowCount() > visibleRows)
+        {
+            float unit = historyBounds.Height / RowCount();
+            Box(C(0xbebcb7), x + w - 3, historyBounds.Top + first * unit, 3, visibleRows * unit);
+        }
+        int nav = y + h - 46;
+        Box(Line, x, nav - 1, w, 1);
+        NavIcon("first", "\uE892", x + 3, nav, ply > 0);
+        NavIcon("back", "\uE76B", x + 47, nav, ply > 0);
+        T(ply + "  /  " + history.Count, x + 91, nav, w - 182, 44, 15, Muted, true, 1);
+        NavIcon("forward", "\uE76C", x + w - 91, nav, ply < history.Count);
+        NavIcon("last", "\uE893", x + w - 47, nav, ply < history.Count);
+    }
+
+    string Description()
+    {
+        if (message != "")
+            return message;
+        if (!Playing)
+            return status == "white" || status == "black" ? "No legal moves left"
+                   : status == "repetition"               ? "Threefold repetition"
+                   : status == "25-move"                  ? "25 moves by each side"
+                                                          : "Endgame move limit";
+        if (thinking)
+            return "Searching for " + Side.ToLowerInvariant() + "   ·   " + ThreadLabel;
+        if (selected > 0)
+            return "Choose a highlighted square.";
+        if (legal.Length > 0 && legal[0].Contains("x"))
+        {
+            int n = legal[0].Split('x').Length - 2;
+            return "Capture required   ·   " + n + (n == 1 ? " piece" : " pieces");
+        }
+        return legal.Length + (legal.Length == 1 ? " legal move" : " legal moves") +
+               (wdl == "" ? "" : "   ·   Table " + (wdl == "0" ? "draw" : wdl == "1" ? "win" : "loss"));
+    }
+
+    void PlayControls(int y)
+    {
+        int x = RX + 15, w = sideWidth - 30;
+        Card(RX, y, sideWidth, 142);
+        T(Title, x, y + 9, w, 34, 21, TextColor, true);
+        T(Description(), x, y + 43, w, 26, 15, Muted);
         string primary = watch       ? "Pause match"
                          : thinking  ? "Stop search"
                          : !Playing  ? "New game"
@@ -1190,100 +1470,59 @@ sealed class Board : Form
                          : !Human    ? "Play engine move"
                                      : "Find best move";
         bool play = preview != "" && !thinking;
-        Btn(watch ? "pause" : "main", primary, x + 19, 270, play ? 179 : 316, 44, true,
-            !busy || thinking || watch);
+        Button(watch ? "pause" : "main", play ? "Search again" : primary,
+               x, y + 83, play ? w / 2 - 4 : w, 43, !play, !busy || thinking || watch);
         if (play)
-            Btn("commit", "Play " + Short(preview), x + 206, 270, 129, 44);
-        Box(Line, x + 19, 332, 316, 1);
-        string header =
-            info == "" ? "ENGINE"
-                       : (scoreSide.ToUpperInvariant() + "   /   " + lastEngine.ToUpperInvariant());
-        T(header, x + 18, 345, 222, 23, 12, Muted, true);
-        string source = Hub.Field(info, "source");
-        if (source == "" && info != "")
-            source = "search";
-        string number = Hub.Field(info, "score");
-        double score;
-        if (source == "repertoire" || source == "experience")
-            number = "";
-        else if (source == "forced")
-            number = "Forced";
-        else if (Double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture,
-                                 out score))
+            Button("commit", "Play " + Short(preview), x + w / 2 + 4, y + 83, w / 2 - 4, 43, true, !busy);
+    }
+
+    void Sidebars()
+    {
+        int y = BY;
+        if (compact)
         {
-            if (Math.Abs(score) > 80)
-                number = score > 0 ? "Win" : "Loss";
-            else if (score > 0)
-                number = "+" + number;
-        }
-        T(number, x + 241, 341, 94, 31, 19, Lime, true, 2, "Consolas");
-        if (info == "")
-        {
-            T(Brand.Name + " " + VersionLabel + "  ·  " + EvalLabel, x + 18, 369, 319, 36, 18,
-              TextColor, true);
-            T(ThreadLabel + "   ·   " + CacheLabel + "   ·   " +
-                  (engine == null ? 6 : engine.Pieces) + "-piece tables",
-              x + 18, 407, 315, 26, 15, Muted);
-            T("Match play   ·   " + (study == 0 ? "Rotating openings" : "Opening study " + study),
-              x + 18, 438, 315, 26, 15, Muted);
+            Card(RX, y, sideWidth, 42);
+            Choice("sideMode", Modes[mode], "", RX, y, sideWidth - 118, 42);
+            Box(Line, RX + sideWidth - 118, y + 6, 1, 30);
+            Choice("speed", Times[clockIndex] + " s", "clock", RX + sideWidth - 117, y, 117, 42);
+            y += 54;
+            AnalysisInfo(RX, BY + Extent - 150, sideWidth);
         }
         else
-        {
-            string[] pv = Words(Hub.Field(info, "pv"));
-            string best = pv.Length > 0 ? Short(pv[0]) : "…";
-            T(best, x + 18, 368, 140, 46, 28, TextColor, true, 0, "Consolas");
-            string depth = Hub.Field(info, "depth");
-            string d = source == "ballot"       ? "Preset opening"
-                       : source == "trial"      ? "Recorded move"
-                       : source == "repertoire" ? "Opening study"
-                       : source == "experience" ? "Learned opening"
-                       : source == "book"       ? "Opening book"
-                       : source == "forced"     ? "Only move"
-                       : source == "table"      ? "Endgame table"
-                       : depth == ""            ? ""
-                                                : "Depth " + depth;
-            T(d, x + 148, 372, 187, 35, 14, Muted, false, 2);
-            T(string.Join("   ", pv.Take(5).Select(Short)), x + 18, 416, 316, 26, 14, TextColor,
-              false, 0, "Consolas");
-            long nodes;
-            if (Int64.TryParse(Hub.Field(info, "nodes"), out nodes) && nodes > 0)
-                T(nodes.ToString("N0") + " nodes   ·   " + Hub.Field(info, "time") + " s", x + 18,
-                  450, 316, 29, 14, Muted);
-        }
-        DrawHistory();
+            GameInfo();
+
+        int bottom = BY + Extent - (compact ? 162 : 0);
+        Player(flipped, y);
+        DrawHistory(y + 67, bottom - y - 288);
+        Player(!flipped, bottom - 209);
+        PlayControls(bottom - 142);
     }
 
     void Draw(Graphics canvas, int width, int height)
     {
+        if (width <= 0 || height <= 0)
+            return;
         g = canvas;
         hits.Clear();
-        scale = Math.Min(width / (float)W, height / (float)H);
-        left = (width - W * scale) / 2;
+        compact = width < height * 1.54f;
+        int logicalWidth = compact ? CompactWidth : W;
+        BX = compact ? 18 : 268;
+        RX = BX + Extent + 36;
+        sideWidth = logicalWidth - RX - 20;
+        scale = Math.Min(width / (float)logicalWidth, height / (float)H);
+        left = (width - logicalWidth * scale) / 2;
         top = (height - H * scale) / 2;
         g.Clear(Bg);
+        using (var fade = new LinearGradientBrush(new Point(0, 0), new Point(0, height),
+                                                  C(0xe1dfdb), Bg))
+            g.FillRectangle(fade, 0, 0, width, height);
         g.TranslateTransform(left, top);
         g.ScaleTransform(scale, scale);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        for (int j = 2; j >= 0; j--)
-        {
-            using (var b = new SolidBrush(j == 0 ? Lime : j == 1 ? C(0x8db96c) : C(0x51795a)))
-            {
-                g.FillEllipse(b, 40, 22 + 7 * j, 34, 16);
-                using (var pen = new Pen(Bg, 2)) g.DrawEllipse(pen, 40, 22 + 7 * j, 34, 16);
-            }
-        }
-        T(Brand.Name, 84, 10, 227, 53, 28, TextColor, true);
-        Box(Line, 310, 25, 1, 24);
-        T("International draughts", 329, 14, 242, 46, 16, Muted);
-        Btn("flip", "Flip board", 718, 17, 104, 39);
-        Btn("options", "Game tools", 832, 17, 112, 39);
-        Btn("new", "New game", 954, 17, 118, 39);
-        Box(Line, 40, 74, 1032, 1);
-        Player(flipped, 101);
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        Header(logicalWidth);
         DrawBoard();
-        Player(!flipped, 796);
-        PanelContent();
+        Sidebars();
         g.ResetTransform();
     }
 
@@ -1292,30 +1531,165 @@ sealed class Board : Form
         Draw(e.Graphics, ClientSize.Width, ClientSize.Height);
     }
 
+    PointF Logical(Point p)
+    {
+        return new PointF((p.X - left) / scale, (p.Y - top) / scale);
+    }
+
     string Target(Point p)
     {
-        float x = (p.X - left) / scale, y = (p.Y - top) / scale;
-        foreach (var h in hits)
-            if (h.Value.Contains(x, y))
-                return h.Key;
+        var at = Logical(p);
+        foreach (var hit in hits)
+            if (hit.Value.Contains(at))
+                return hit.Key;
         return "";
+    }
+
+    int SquareAt(PointF point)
+    {
+        int col = (int)Math.Floor((point.X - BX) / S);
+        int row = (int)Math.Floor((point.Y - BY) / S);
+        if (col < 0 || row < 0 || col >= 10 || row >= 10 || (row + col) % 2 == 0)
+            return 0;
+        int sq = row * 5 + col / 2 + 1;
+        return flipped ? 51 - sq : sq;
+    }
+
+    Color MarkColor()
+    {
+        if ((ModifierKeys & Keys.Shift) != 0)
+            return Color.FromArgb(185, 200, 46, 32);
+        if ((ModifierKeys & Keys.Control) != 0)
+            return Color.FromArgb(185, 18, 85, 189);
+        return Color.FromArgb(176, 30, 119, 21);
+    }
+
+    void CancelGesture()
+    {
+        held = markStart = 0;
+        dragging = deselect = false;
+        if (Capture)
+            Capture = false;
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture && (held != 0 || markStart != 0))
+        {
+            CancelGesture();
+            Invalidate();
+        }
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        pointer = Logical(e.Location);
+        if (held > 0 && (Math.Abs(pointer.X - pressed.X) > 5 || Math.Abs(pointer.Y - pressed.Y) > 5))
+            dragging = true;
         string next = Target(e.Location);
-        if (hover != next)
+        if (hover != next || dragging || markStart != 0)
         {
             hover = next;
             Invalidate();
         }
-        Cursor = hover == "" ? Cursors.Default : Cursors.Hand;
+        int sq = SquareAt(pointer);
+        bool canClick = sq == 0 ? hover != "" : !busy && Human && Playing &&
+            legal.Any(m => From(m) == sq || (From(m) == selected && To(m) == sq));
+        Cursor = markStart > 0 ? Cursors.Cross : dragging || canClick ? Cursors.Hand : Cursors.Default;
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        hover = "";
+        Invalidate();
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (e.Button == MouseButtons.Left)
-            Act(Target(e.Location));
+        pressed = pointer = Logical(e.Location);
+        int sq = SquareAt(pointer);
+        if (e.Button == MouseButtons.Right && sq != 0 && held == 0)
+        {
+            markStart = sq;
+            Capture = true;
+            Invalidate();
+            return;
+        }
+        if (e.Button != MouseButtons.Left || markStart != 0)
+            return;
+        if (marks.Count > 0)
+        {
+            marks.Clear();
+            Invalidate();
+        }
+        if (sq == 0)
+        {
+            string id = Target(e.Location);
+            if (id == "")
+            {
+                selected = 0;
+                Invalidate();
+            }
+            else
+                Act(id);
+            return;
+        }
+        if (busy || !Human || !Playing)
+            return;
+
+        // A capture can finish back on the moving piece's starting square.
+        bool landing = selected > 0 && legal.Any(m => From(m) == selected && To(m) == sq);
+        if (!landing && legal.Any(m => From(m) == sq))
+        {
+            held = sq;
+            Capture = true;
+            deselect = selected == sq;
+            if (deselect)
+                return;
+        }
+        Act("sq" + sq);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        pointer = Logical(e.Location);
+        int sq = SquareAt(pointer);
+        if (e.Button == MouseButtons.Right && markStart != 0)
+        {
+            if (sq != 0)
+            {
+                int key = markStart * 100 + sq;
+                Color ink = MarkColor();
+                Color previous;
+                if (marks.TryGetValue(key, out previous) && ink == previous)
+                    marks.Remove(key);
+                else
+                    marks[key] = ink;
+            }
+            CancelGesture();
+            Cursor = Cursors.Default;
+            Invalidate();
+        }
+        else if (e.Button == MouseButtons.Left && held != 0)
+        {
+            bool drop = dragging && legal.Any(m => From(m) == held && To(m) == sq);
+            if (!dragging && deselect)
+                selected = 0;
+            CancelGesture();
+            if (drop && !busy)
+                Act("sq" + sq);
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (!historyBounds.Contains(Logical(e.Location)) || RowCount() <= visibleRows)
+            return;
+        scrollRow = Math.Max(0, Math.Min(RowCount() - visibleRows, scrollRow - 3 * Math.Sign(e.Delta)));
+        Invalidate();
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys key)
@@ -1336,6 +1710,8 @@ sealed class Board : Form
                 Act("pause");
             else
             {
+                CancelGesture();
+                marks.Clear();
                 selected = 0;
                 preview = "";
                 Invalidate();

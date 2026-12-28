@@ -19,7 +19,11 @@ This option was tested with MinGW-w64 GCC 15.2. It improved throughput in local 
 
 ## Playing
 
-The board opens with you as White. Click a piece and one of its highlighted destinations. The board asks which route to use if more than one capture path reaches the same square. Mode switches sides or opens the analysis board. Game tools changes the thread count, loads a position in FEN and copies a game in PDN.
+You start as White. Drag a piece to a highlighted square or click the piece and then its destination. If several capture routes finish on that square, choose one from the menu.
+
+Right-click to mark a square or right-drag to draw an arrow. Hold Shift for red or Ctrl for blue. Repeat a mark to remove it or press Escape to clear the board markings.
+
+**Play** starts a game in the chosen mode. **Analysis** lets you play both sides from the current position. **Back to play** resumes the original mode at the position on screen. Use the arrow keys to review moves. Playing from an earlier position replaces the rest of the game. **Tools** includes engine settings, FEN import and PDN export.
 
 ## Command line and Hub
 
