@@ -66,6 +66,8 @@ g++ -std=c++17 -O3 -DMAP_TABLES -Isrc/scan tests/bitbase.cpp src/scan/bb_comp.cp
 ./bitbase-test.exe data/bb
 ```
 
+Run `python tests/smoke.py --endgames 7` or `python tests/smoke.py --endgames 8` to check that Storm finds winning promotions and avoids repeating a position. These optional tests use your installed tables. To test a separate installation, add `--engine` followed by the path to its executable.
+
 With a complete eight-piece WLD v2 installation, you can also stress-test the shared cache. The test compares 480,000 lookups from 16 threads against serial results for 28,000 positions. Run it after building the engine.
 
 ```powershell

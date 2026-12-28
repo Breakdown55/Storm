@@ -6,6 +6,7 @@
 #include "repertoire.hpp"
 #include "neural.hpp"
 #include "extended.hpp"
+#include "conversion.hpp"
 #include "experience.hpp"
 
 namespace storm {
@@ -778,11 +779,28 @@ inline Result choose(const State& s, const Limits& limit) {
                 if (value == best)
                     team.roots.push_back(m);
             }
+            int parent = !complete && best < 1 ? extended::query(p, false) : bb::Unknown;
+            // A table win doesn't say how to make progress. Check missing
+            // alternatives before settling for the first labelled king move.
+            if (!complete && p.king()) {
+                bool knownWin = best == 1 || (parent == bb::Win && unresolved.size() > 1);
+                bool threatened = parent == bb::Unknown && pos::is_threat(p) &&
+                                  bit::count(p.side(p.turn())) > bit::count(p.side(side_opp(p.turn())));
+                if (knownWin || threatened) {
+                    conversion::WinProof proof(team.start, team.stopAfter);
+                    auto wins = proof.collect(s, unresolved);
+                    if (!wins.empty()) {
+                        if (best < 1)
+                            team.roots.clear();
+                        best = 1;
+                        team.roots.insert(team.roots.end(), wins.begin(), wins.end());
+                    }
+                }
+            }
             // An excluded child does not invalidate other exact information.
             // A known draw with a proven drawing move is safe. If the result
             // requires a better move, it must be in the unresolved subset.
             if (!complete && best < 1) {
-                int parent = extended::query(p, false);
                 if (parent == bb::Draw && best == 0)
                     complete = true;
                 else if (parent == bb::Loss) {
@@ -802,6 +820,8 @@ inline Result choose(const State& s, const Limits& limit) {
                 }
             }
             if (best == 1 || complete) {
+                if (best == 1)
+                    conversion::preferProgress(s, team.roots);
                 table = bb::value_from_nega(best);
                 team.extraSize = pos::size(p) - 1;
                 team.salt = 0x827ab9ec21f127c5ULL * pos::size(p);

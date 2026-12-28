@@ -1,4 +1,5 @@
 """Run from any directory after building Storm."""
+import argparse
 from pathlib import Path
 import subprocess
 import re
@@ -196,6 +197,39 @@ def check_node_limits(legal):
             assert searches[i + 1].split()[0] in legal
 
 
+def check_conversions(pieces):
+    # Use local WLD data only when explicitly requested. In both promotion
+    # cases the opponent's side of the new table is missing. A labelled
+    # king move must not hide the unique winning man move.
+    cases = [
+        ('B:WK16,25,34:B14,15,K20,41', '', {'41-46'}),
+        ('W:W7,34,35,K50:BK2,15,25', '', {'7-1'}),
+        # A second occurrence is legal. Five proven alternatives keep the
+        # win without allowing the same king manoeuvre to repeat.
+        ('W:WK18,22,K44,45:BK8,24,35', '44-39 8-3 39-44 3-8',
+         {'18-1', '18-7', '18-23', '18-34', '18-40'}),
+    ]
+    if pieces == 8:
+        cases.append(('W:WK4,K6,7,K26,47:BK15,K34,36', '', {'7-1', '7-2'}))
+
+    commands = [
+        'hub', 'set-param name=threads value=1', 'set-param name=book value=false',
+        'set-param name=tt-size value=18', 'set-param name=egdb-cache value=64',
+        f'set-param name=bb-size value={pieces}', 'init',
+    ]
+    for fen, moves, _ in cases:
+        commands.extend(['new-game', f'pos fen={fen} moves="{moves}"',
+                         'level nodes=100000', 'go think'])
+    commands.extend(['state', 'quit', ''])
+    reply = run('hub', commands='\n'.join(commands))
+    assert 'error' not in reply.lower(), reply
+    results = re.findall(r'^done move=(\S+)', reply, re.MULTILINE)
+    assert len(results) == len(cases), reply
+    for (fen, _, expected), actual in zip(cases, results):
+        assert actual in expected, (fen, actual, expected)
+    print(f'{len(results)} endgame conversions passed with {pieces}-piece tables.')
+
+
 def main():
     counts = [9, 81, 658, 4265, 27117, 167140, 1049442]
     result = run('perft', str(len(counts)))
@@ -235,4 +269,13 @@ quit
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Enable assertions')
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--endgames', type=int, choices=(7, 8),
+                        help='Run optional conversion tests with installed tables.')
+    parser.add_argument('--engine', type=Path, default=EXE)
+    args = parser.parse_args()
+    EXE = args.engine.resolve()
+    if args.endgames:
+        check_conversions(args.endgames)
+    else:
+        main()
