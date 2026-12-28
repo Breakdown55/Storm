@@ -126,6 +126,26 @@ int main(int argc, char** argv) try {
         total.errors || stats.db_requests != threads * requests ||
         stats.db_returns + total.misses != stats.db_requests)
         throw std::runtime_error("Cache contents or lookup statistics disagree.");
+
+    // Reading the same totals twice must not count a worker twice.
+    const auto again = *egdb_get_stats(driver.get());
+    if (again.db_requests != stats.db_requests || again.db_returns != stats.db_returns ||
+        again.autoload_hits != stats.autoload_hits || again.lru_cache_hits != stats.lru_cache_hits ||
+        again.lru_cache_loads != stats.lru_cache_loads)
+        throw std::runtime_error("Repeated read changed the lookup totals.");
+
+    egdb_reset_stats(driver.get());
+    const auto empty = *egdb_get_stats(driver.get());
+    if (empty.db_requests || empty.db_returns || empty.lru_cache_loads || empty.lru_cache_hits ||
+        empty.db_not_present_requests || empty.autoload_hits)
+        throw std::runtime_error("Reset left stale counts.");
+
+    const auto& first = probes.front();
+    if (egdb_lookup(driver.get(), &first.pos, first.turn, 0) != first.expected)
+        throw std::runtime_error("Reset changed a lookup result.");
+    const auto fresh = *egdb_get_stats(driver.get());
+    if (fresh.db_requests != 1 || fresh.db_returns != 1)
+        throw std::runtime_error("Reset failed to start a new count.");
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

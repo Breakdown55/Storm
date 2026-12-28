@@ -102,6 +102,13 @@ typedef struct {
 	INDEX subindices[NUM_SUBINDICES];
 } CCB;
 
+// Counters stay with the database handle. Leave at least a cache line
+// between writers even though calloc need not return a cache-aligned address.
+struct LookupCounters {
+	EGDB_STATS stats;
+	unsigned char padding[64];
+};
+
 typedef struct {
 	EGDB_TYPE db_type;
 	char db_filepath[MAXFILENAME];	/* Path to database files. */
@@ -115,6 +122,7 @@ typedef struct {
 	DBFILE dbfiles[MAXFILES];
 	DBFILE *files_autoload_order[MAXFILES];
 	EGDB_STATS lookup_stats;
+	LookupCounters lookups[32];
 } DBHANDLE;
 
 static LOCK_TYPE egdb_lock;
@@ -185,6 +193,14 @@ static CCB *pin_block(DBHANDLE *hdat, CPRSUBDB *subdb, int block, bool condition
 
 // The search workers share one handle. These counters are diagnostic
 // only, so updating them does not publish or acquire any cache data.
+// Workers may reuse a stripe. Increments remain atomic on every path.
+static EGDB_STATS &worker_stats(DBHANDLE *hdat)
+{
+	static std::atomic<unsigned> next{0};
+	static thread_local const unsigned index = next.fetch_add(1, std::memory_order_relaxed);
+	return hdat->lookups[index % ARRAY_SIZE(hdat->lookups)].stats;
+}
+
 static void count_lookup(unsigned int &counter)
 {
 #ifdef __GNUC__
@@ -502,6 +518,7 @@ static void reset_db_stats(EGDB_DRIVER *handle)
 
 #endif
 	std::memset(&hdat->lookup_stats, 0, sizeof(hdat->lookup_stats));
+	std::memset(hdat->lookups, 0, sizeof(hdat->lookups));
 }
 
 
@@ -573,7 +590,19 @@ static EGDB_STATS *get_db_stats(EGDB_DRIVER const *handle)
 		}
 	}
 #endif
-	return(&hdat->lookup_stats);
+	// Like reset_db_stats, read totals after the workers have joined.
+	// Cache loads are still recorded directly under the writer lock.
+	EGDB_STATS total{};
+	total.lru_cache_loads = hdat->lookup_stats.lru_cache_loads;
+	for (const auto &stripe : hdat->lookups) {
+		total.db_requests += stripe.stats.db_requests;
+		total.db_returns += stripe.stats.db_returns;
+		total.db_not_present_requests += stripe.stats.db_not_present_requests;
+		total.autoload_hits += stripe.stats.autoload_hits;
+		total.lru_cache_hits += stripe.stats.lru_cache_hits;
+	}
+	hdat->lookup_stats = total;
+	return &hdat->lookup_stats;
 }
 
 }	// namespace detail
@@ -634,8 +663,8 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 	DBP *dbp;
 	CPRSUBDB *dbpointer;
 
-	/* Start tracking db stats here. */
-	count_lookup(hdat->lookup_stats.db_requests);
+	EGDB_STATS &stats = worker_stats(hdat);
+	count_lookup(stats.db_requests);
 
 	/* set bm, bk, wm, wk. */
 	bm = bitcount64(p->black & ~p->king);
@@ -645,16 +674,16 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 
 	/* If one side has nothing, return appropriate value. */
 	if ((bm + bk) == 0) {
-		count_lookup(hdat->lookup_stats.db_returns);
+		count_lookup(stats.db_returns);
 		return(color == EGDB_BLACK ? EGDB_LOSS : EGDB_WIN);
 	}
 	if ((wm + wk) == 0) {
-		count_lookup(hdat->lookup_stats.db_returns);
+		count_lookup(stats.db_returns);
 		return(color == EGDB_WHITE ? EGDB_LOSS : EGDB_WIN);
 	}
 
 	if ((bm + wm + wk + bk > MAXPIECES) || (bm + bk > MAXPIECE) || (wm + wk > MAXPIECE)) {
-		count_lookup(hdat->lookup_stats.db_not_present_requests);
+		count_lookup(stats.db_not_present_requests);
 		return EGDB_SUBDB_UNAVAILABLE;
 	}
 
@@ -678,7 +707,7 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 
 	/* check presence. */
 	if (dbpointer == 0) {
-		count_lookup(hdat->lookup_stats.db_not_present_requests);
+		count_lookup(stats.db_not_present_requests);
 
 		/* Determine if both side-to-move colors are unavailable. */
 		dbp = hdat->cprsubdatabase + DBOFFSET(bm, bk, wm, wk, OTHER_COLOR(color));
@@ -696,13 +725,13 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 
 	/* check if the db contains only a single value. */
 	if (dbpointer->singlevalue != NOT_SINGLEVALUE) {
-		count_lookup(hdat->lookup_stats.db_returns);
+		count_lookup(stats.db_returns);
 		return(dbpointer->singlevalue);
 	}
 
 	/* See if this is an autoloaded block. */
 	if (dbpointer->file->file_cache) {
-		count_lookup(hdat->lookup_stats.autoload_hits);
+		count_lookup(stats.autoload_hits);
 
 		/* Do a binary search to find the exact subindex. */
 		indices = dbpointer->autoload_subindices;
@@ -773,7 +802,7 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 			diskblock = blockcopy;
 		}
 		if (hit)
-			count_lookup(hdat->lookup_stats.lru_cache_hits);
+			count_lookup(stats.lru_cache_hits);
 	}
 
 	/* The subindex block we were looking for is now pointed to by diskblock.
@@ -811,7 +840,7 @@ static int dblookup(EGDB_DRIVER *handle, EGDB_POSITION const *p, int color, int 
 	}
 	virtual_value = value_runs_v2[value_runs_offset];
 	returnvalue = virtual_to_real[dbpointer->vmap[blocknum - dbpointer->first_idx_block]][virtual_value];
-	count_lookup(hdat->lookup_stats.db_returns);
+	count_lookup(stats.db_returns);
 
 	return(returnvalue);
 }
