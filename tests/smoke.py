@@ -49,6 +49,38 @@ def check_move_effects():
         assert f'quiet={quiet}' in fields, (case, state)
 
 
+def check_cached_capture_replies():
+    # Each forced Black jump leaves White two ways to capture different
+    # pieces between the same squares. Only one gives the winning reply.
+    cases = [
+        ('B:W9,K27:B3,21,29,32,34', '3x14x9', '27x26x14x21x32x34'),
+        ('B:WK2,11:BK8,16,27,28,44', '16x7x11', '2x2x7x8x27x44'),
+    ]
+    commands = [
+        'hub',
+        'set-param name=threads value=1',
+        'set-param name=book value=false',
+        'set-param name=bb-size value=0',
+        'set-param name=tt-size value=18',
+        'init',
+    ]
+    for fen, _, _ in cases:
+        commands.append('new-game')
+        # Repeat the position without clearing the transposition table.
+        for depth in (6, 1):
+            commands.extend([f'pos fen={fen}', f'level depth={depth}', 'go analyze'])
+    commands.extend(['state', 'quit', ''])
+    reply = run('hub', commands='\n'.join(commands))
+    assert 'error' not in reply.lower(), reply
+    results = reply.split('done move=')
+    assert len(results) == 2 * len(cases) + 1, reply
+    for i, (fen, first, expected) in enumerate(cases):
+        for result in results[2 * i:2 * i + 2]:
+            info = [line for line in result.splitlines() if line.startswith('info ')][-1]
+            line = re.search(r'pv="([^"]+)"', info).group(1).split()
+            assert line[:2] == [first, expected], (fen, info)
+
+
 def check_pattern_scores():
     # Hub's state command compares the packed evaluator with the scalar one.
     # Try every ten-bit lookup index in each row pair, including 1023.
@@ -379,6 +411,7 @@ quit
     legal = re.search(r'legal="([^"]+)"', reply).group(1).split()
     assert len(legal) == 9 and re.search(r'done move=(\S+)', reply).group(1) in legal
     check_move_effects()
+    check_cached_capture_replies()
     check_pattern_scores()
     check_interrupted_search()
     check_forced_guard_trade()

@@ -474,6 +474,27 @@ struct Worker {
         return false;
     }
 
+    // A king can take different sets of pieces between the same two
+    // squares. Cache a capture's one-based index in generator order.
+    // Quiet moves keep their from/to code. A position cannot have both.
+    static Move cachedMove(const Pos& p, const List& moves, int hint) {
+        if (!moves.size() || !hint)
+            return move::None;
+        if (move::is_capture(moves[0], p))
+            return hint <= moves.size() ? moves[hint - 1] : move::None;
+        return list::find_index(moves, Move_Index(hint), p);
+    }
+
+    // Keep the original capture slots intact. A score below any legal
+    // ordering score marks a capture already visited in this node.
+    static int nextCapture(const List& moves) {
+        int best = 0;
+        for (int i = 1; i < moves.size(); ++i)
+            if (moves.score(i) > moves.score(best))
+                best = i;
+        return best;
+    }
+
     template <bool Guard = false>
     int pvs(const State& s, int d, int a, int b, int ply, int prev, PV& pv, bool pruning = true,
             Move exclude = move::None) {
@@ -525,7 +546,7 @@ struct Worker {
             // display, checking it against the actual generated move list.
             List replies;
             gen_moves(replies, p);
-            Move reply = list::find_index(replies, Move_Index(h.move), p);
+            Move reply = cachedMove(p, replies, h.move);
             if (reply != move::None) {
                 pv.line[0] = reply;
                 pv.n = 1;
@@ -536,7 +557,11 @@ struct Worker {
         if (root) {
             for (auto m : team.roots)
                 moves.add(m);
-            if (rootBest != move::None)
+            // The root list may be restricted by table results. Use its
+            // own ordering for the previous iteration's full capture.
+            if (move::is_capture(moves[0], p))
+                h.move = rootBest == move::None ? 0 : 1 + list::find(moves, rootBest);
+            else if (rootBest != move::None)
                 h.move = move::index(rootBest, p);
         } else {
             gen_moves(moves, p);
@@ -556,20 +581,29 @@ struct Worker {
                     return min(7999, value - margin);
             }
         }
-        const int first = order.first(p, moves, h.move, prev, ply);
         const bool capture = move::is_capture(moves[0], p);
+        int first = order.first(p, moves, capture ? -1 : h.move, prev, ply);
+        if (capture && h.move && h.move <= moves.size())
+            first = h.move - 1;
         int best = -INF, seen = 0, bestCode = 0;
         for (int i = 0; i < moves.size(); i++) {
             // A cutoff on the first move avoids sorting the rest.
-            if (i == 1)
+            if (i == 1 && !capture)
                 moves.sort();
-            auto m = moves[i == 0 ? first : i];
+            int slot = i == 0 ? first : i;
+            if (capture && moves.size() > 1) {
+                if (i)
+                    slot = nextCapture(moves);
+                moves.set_score(slot, -32767);
+            }
+            auto m = moves[slot];
             if (m == exclude)
                 continue;
             int code = move::index(m, p);
+            int cacheCode = capture ? slot + 1 : code;
             int extra = (moves.size() == 1);
             if (wide && !root && !seen && !extra && exclude == move::None && d >= 8 &&
-                h.move == code && (h.bound == Lower || h.bound == Exact) && h.depth >= d - 3 &&
+                h.move == cacheCode && (h.bound == Lower || h.bound == Exact) && h.depth >= d - 3 &&
                 abs(h.value) < 7700) {
                 PV trial;
                 int cut = h.value - 32;
@@ -644,7 +678,7 @@ struct Worker {
             ++seen;
             if (val > best) {
                 best = val;
-                bestCode = code;
+                bestCode = cacheCode;
                 if (root || (wide && val > a && val < b))
                     pv.put(m, sub);
                 // If a new principal move has finished searching, keep it
