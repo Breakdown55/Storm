@@ -203,16 +203,20 @@ def check_king_traps():
 
 
 def check_studies():
-    # These positions have different best replies just one move apart.
     # Reversing the board and swapping colors should reverse each move.
     studies = {}
-    for name, size in [('centre-studies', 6), ('position-studies', 14)]:
+    for name, size in [('centre-studies', 6), ('position-studies', 16)]:
         lines = (ROOT / 'data' / name).read_text().splitlines()
         assert len(lines) == size
         for row in lines:
             board, move, depth, nodes = row.split()
             assert board not in studies and 0 < int(depth) <= 90 and int(nodes) == 260000000
             studies[board] = move
+
+    # Defend before the promotion race. The other line starts with
+    # 17-22 27-21 22-28 21-17 12x21 26x17 and gives White a runner.
+    race = 'Beeebeeebbeebebwebbbeeeebwwweeweeeeweebeweeewweewew'
+    assert studies[race] == '8-13'
 
     commands = [
         'hub',
