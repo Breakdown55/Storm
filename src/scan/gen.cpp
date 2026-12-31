@@ -127,6 +127,21 @@ static void add_man_captures_rec(List & list, const Pos & pos, Bit bd, Bit be, S
    bd = bit::remove(bd, jump);
    caps = bit::add(caps, jump);
 
+   if (var::Variant == var::Normal) {
+      // A further jump needs a victim next to the man and an empty
+      // square beyond it. Only complete sequences can be longest.
+      const uint64 origin = bit::bit(from);
+      Bit jumps = bd & (((origin >> J1) & (be << J1)) | ((origin >> I1) & (be << I1))
+                     | ((origin << I1) & (be >> I1)) | ((origin << J1) & (be >> J1)));
+      if (jumps == 0) {
+         list.add_capture(start, from, caps, pos, 0);
+      } else {
+         for (Square sq : jumps)
+            add_man_captures_rec(list, pos, bd, be, start, sq, square_make(sq * 2 - from), caps);
+      }
+      return;
+   }
+
    for (Square sq : bit::man_captures(from) & bd) {
       Square to = square_make(sq * 2 - from); // square behind sq
       if (bit::has(be, to)) add_man_captures_rec(list, pos, bd, be, start, sq, to, caps);

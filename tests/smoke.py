@@ -49,6 +49,22 @@ def check_move_effects():
         assert f'quiet={quiet}' in fields, (case, state)
 
 
+def check_capture_branches():
+    # From 23 the jump to 34 stops after two captures. Both routes
+    # through 14 capture three, so the shorter branch must be absent.
+    cases = [
+        ('W:W32:B9,19,20,28,29', '32x3x9x19x28 32x25x19x20x28', '32x23x14x3 32x23x14x25'),
+        ('B:W22,23,31,32,42:B19', '19x26x23x31x32 19x48x23x32x42', '19x28x37x26 19x28x37x48'),
+    ]
+    commands = [f'pos fen={fen}\nstate' for fen, _, _ in cases]
+    reply = run('hub', commands='\n'.join(commands + ['quit', '']))
+    states = [line for line in reply.splitlines() if line.startswith('state ')]
+    assert len(states) == len(cases) and 'error' not in reply.lower(), reply
+    for (_, moves, paths), state in zip(cases, states):
+        assert f'legal="{moves}"' in state, state
+        assert f'paths="{paths}"' in state, state
+
+
 def check_cached_capture_replies():
     # Each forced Black jump leaves White two ways to capture different
     # pieces between the same squares. Only one gives the winning reply.
@@ -458,6 +474,7 @@ quit
     legal = re.search(r'legal="([^"]+)"', reply).group(1).split()
     assert len(legal) == 9 and re.search(r'done move=(\S+)', reply).group(1) in legal
     check_move_effects()
+    check_capture_branches()
     check_cached_capture_replies()
     check_pattern_scores()
     check_interrupted_search()
