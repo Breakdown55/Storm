@@ -233,6 +233,9 @@ def check_studies():
     # After 17-21 18-12, Black can play 24-29 23x34 before 21-26.
     # Advancing to 26 immediately lets White slip through with 23-18.
     attack = 'Beebbeeeeeebeeeeebweeeewbeebeeeeeeewbewweeeeeeeweew'
+    # After 46-41, Black can play 14-19 to attack the man on 24.
+    # Play 31-27 first and keep the option of 46-41 for the next turn.
+    wing = 'Webbbebebbeebbbbbbeebeeewbeewwewwwweeewwweeeewwewwe'
     expected_studies = {
         exchange: ('21-26', 36),
         reverse(exchange): ('30-25', 36),
@@ -242,6 +245,8 @@ def check_studies():
         reverse(defense): ('13-19', 42),
         attack: ('17-21', 40),
         reverse(attack): ('34-30', 40),
+        wing: ('31-27', 29),
+        reverse(wing): ('20-24', 29),
     }
     for row in (ROOT / 'data' / 'studies35').read_text().splitlines():
         board, move, depth, nodes = row.split()
