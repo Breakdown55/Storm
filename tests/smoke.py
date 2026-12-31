@@ -204,6 +204,10 @@ def check_king_traps():
 
 def check_studies():
     # Reversing the board and swapping colors should reverse each move.
+    def reverse(board):
+        turn = 'B' if board[0] == 'W' else 'W'
+        return turn + board[:0:-1].translate(str.maketrans('wb', 'bw'))
+
     studies = {}
     for name, size in [('centre-studies', 6), ('position-studies', 16)]:
         lines = (ROOT / 'data' / name).read_text().splitlines()
@@ -211,12 +215,22 @@ def check_studies():
         for row in lines:
             board, move, depth, nodes = row.split()
             assert board not in studies and 0 < int(depth) <= 90 and int(nodes) == 260000000
-            studies[board] = move
+            studies[board] = (move, 'defence40')
 
     # Defend before the promotion race. The other line starts with
     # 17-22 27-21 22-28 21-17 12x21 26x17 and gives White a runner.
     race = 'Beeebeeebbeebebwebbbeeeebwwweeweeeeweebeweeewweewew'
-    assert studies[race] == '8-13'
+    assert studies[race][0] == '8-13'
+
+    # After 21-26 38-33 14-19, Black can answer 33x31 with 26x37.
+    exchange = 'Bbeeeeeeeebeeebebeeebbeeeeebbeeebeewwewwweewewwewee'
+    for row in (ROOT / 'data' / 'studies35').read_text().splitlines():
+        board, move, depth, nodes = row.split()
+        if board in (exchange, reverse(exchange)):
+            assert board not in studies and int(depth) >= 36 and int(nodes) == 1_000_000_000
+            studies[board] = (move, 'studies35')
+    assert studies[exchange] == ('21-26', 'studies35')
+    assert studies[reverse(exchange)] == ('30-25', 'studies35')
 
     commands = [
         'hub',
@@ -226,13 +240,12 @@ def check_studies():
         'set-param name=tt-size value=18',
         'init',
     ]
-    for board, move in studies.items():
-        reverse = ('B' if board[0] == 'W' else 'W') + board[:0:-1].translate(str.maketrans('wb', 'bw'))
+    for board, (move, source) in studies.items():
         separator = 'x' if 'x' in move else '-'
         squares = [51 - int(s) for s in move.split(separator)]
         # Hub capture notation lists the captured squares in ascending order.
         expected = squares[:2] + sorted(squares[2:])
-        assert studies[reverse] == separator.join(map(str, expected))
+        assert studies[reverse(board)] == (separator.join(map(str, expected)), source)
         commands.extend([
             'new-game', f'pos pos={board}', 'level move-time=0.1', 'go think',
             f'pos pos={board}', 'level nodes=8192', 'go analyze',
@@ -243,8 +256,8 @@ def check_studies():
     assert 'error' not in reply.lower(), reply
     results = reply.split('done move=')
     assert len(results) == 2 * len(studies) + 1, reply
-    for i, move in enumerate(studies.values()):
-        assert 'source=defence40' in results[2 * i], reply
+    for i, (move, source) in enumerate(studies.values()):
+        assert f'source={source}' in results[2 * i], reply
         analysis = results[2 * i + 1]
         assert analysis.split()[0] == move, (move, analysis)
         assert 'source=search' in analysis and 'nodes=8192 ' in analysis, analysis
