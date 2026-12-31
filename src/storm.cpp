@@ -30,7 +30,7 @@ void init() {
         experience.read("data/experience18");
         defence23.read("data/defence23", 20);
         pressure26.read("data/pressure26", 28);
-        studies35.read("data/studies35", 16);
+        studies35.read("data/studies35", 13);
         initiative37.read("data/initiative37", 28);
         defence40.read("data/defence40", 20);
         defence40.read("data/centre-studies", 20);

@@ -224,13 +224,20 @@ def check_studies():
 
     # After 21-26 38-33 14-19, Black can answer 33x31 with 26x37.
     exchange = 'Bbeeeeeeeebeeebebeeebbeeeeebbeeebeewwewwweewewwewee'
+    # With 13 men left, 41-36 meets 27-31 with 36x27. The tempting
+    # 49-43 lets Black advance on the same wing without being captured.
+    blockade = 'Wbebbeebeeeeeeewweeeeeeeeeebwbeeeeeeeeeweweeeeeeeww'
+    min_depth = {exchange: 36, reverse(exchange): 36, blockade: 34, reverse(blockade): 36}
     for row in (ROOT / 'data' / 'studies35').read_text().splitlines():
         board, move, depth, nodes = row.split()
-        if board in (exchange, reverse(exchange)):
-            assert board not in studies and int(depth) >= 36 and int(nodes) == 1_000_000_000
+        if board in min_depth:
+            assert board not in studies and int(depth) >= min_depth[board]
+            assert int(nodes) == 1_000_000_000
             studies[board] = (move, 'studies35')
     assert studies[exchange] == ('21-26', 'studies35')
     assert studies[reverse(exchange)] == ('30-25', 'studies35')
+    assert studies[blockade] == ('41-36', 'studies35')
+    assert studies[reverse(blockade)] == ('10-15', 'studies35')
 
     commands = [
         'hub',
