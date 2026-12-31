@@ -227,17 +227,26 @@ def check_studies():
     # With 13 men left, 41-36 meets 27-31 with 36x27. The tempting
     # 49-43 lets Black advance on the same wing without being captured.
     blockade = 'Wbebbeebeeeeeeewweeeeeeeeeebwbeeeeeeeeeweweeeeeeeww'
-    min_depth = {exchange: 36, reverse(exchange): 36, blockade: 34, reverse(blockade): 36}
+    # After 34-30 8-13 30-25, Black can sacrifice on 29, 32 and 21
+    # to land on 42. Playing 38-32 first occupies the second square.
+    defense = 'Weeeeeeebeeeeebbebbeebbbweeebeeeeewewwwwweeweeeeewe'
+    expected_studies = {
+        exchange: ('21-26', 36),
+        reverse(exchange): ('30-25', 36),
+        blockade: ('41-36', 34),
+        reverse(blockade): ('10-15', 36),
+        defense: ('38-32', 43),
+        reverse(defense): ('13-19', 42),
+    }
     for row in (ROOT / 'data' / 'studies35').read_text().splitlines():
         board, move, depth, nodes = row.split()
-        if board in min_depth:
-            assert board not in studies and int(depth) >= min_depth[board]
+        if board in expected_studies:
+            expected_move, min_depth = expected_studies[board]
+            assert board not in studies and move == expected_move
+            assert int(depth) >= min_depth
             assert int(nodes) == 1_000_000_000
             studies[board] = (move, 'studies35')
-    assert studies[exchange] == ('21-26', 'studies35')
-    assert studies[reverse(exchange)] == ('30-25', 'studies35')
-    assert studies[blockade] == ('41-36', 'studies35')
-    assert studies[reverse(blockade)] == ('10-15', 'studies35')
+    assert expected_studies.keys() <= studies.keys()
 
     commands = [
         'hub',
