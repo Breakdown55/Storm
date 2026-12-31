@@ -50,6 +50,69 @@ namespace egdb_interface {
 
 typedef uint32_t INDEX;
 
+// Only the single cache writer allocates pages. Once published, a page
+// stays at its address until the database is closed and all readers are gone.
+// Checking a cold block does not allocate a page or take the writer lock.
+struct SlotDirectory {
+	static constexpr int width = 256;
+	struct Page {
+		std::atomic<int> slots[width];
+	};
+
+	std::atomic<Page *> *pages;
+
+	static int page_count(int blocks) {
+		return blocks / width + (blocks % width != 0);
+	}
+
+	bool open(int blocks) {
+		int count = page_count(blocks);
+		pages = new (std::nothrow) std::atomic<Page *>[count];
+		if (!pages)
+			return false;
+		for (int i = 0; i < count; ++i)
+			std::atomic_init(&pages[i], static_cast<Page *>(nullptr));
+		return true;
+	}
+
+	std::atomic<int> *find(int block) const {
+		Page *page = pages[block / width].load(std::memory_order_acquire);
+		return page ? &page->slots[block % width] : nullptr;
+	}
+
+	// Called during single-threaded preload or under egdb_lock, before
+	// selecting an eviction victim. Allocation failure leaves the cache intact.
+	std::atomic<int> *ensure(int block) {
+		auto &entry = pages[block / width];
+		Page *page = entry.load(std::memory_order_relaxed);
+		if (!page) {
+			page = new (std::nothrow) Page;
+			if (!page)
+				return nullptr;
+			for (auto &slot : page->slots)
+				std::atomic_init(&slot, int(UNDEFINED_BLOCK_ID));
+			entry.store(page, std::memory_order_release);
+		}
+		return &page->slots[block % width];
+	}
+
+	// load_blocknum writes only an already-resident victim or the block
+	// reserved via ensure() by its caller.
+	std::atomic<int> &operator[](int block) {
+		Page *page = pages[block / width].load(std::memory_order_relaxed);
+		return page->slots[block % width];
+	}
+
+	void close(int blocks) {
+		if (!pages)
+			return;
+		for (int i = 0; i < page_count(blocks); ++i)
+			delete pages[i].load(std::memory_order_relaxed);
+		delete[] pages;
+		pages = nullptr;
+	}
+};
+
 typedef struct {
 	char is_present;
 	char pieces;			/* number of pieces in this db file. */
@@ -59,7 +122,7 @@ typedef struct {
 	int num_cacheblocks;	/* number of cache blocks in this db file. */
 	unsigned char *file_cache;/* if not null the whole db file is here. */
 	FILE_HANDLE fp;
-	std::atomic<int> *cache_bufferi;	/* Cache slot by block number, or UNDEFINED_BLOCK_ID. */
+	SlotDirectory cache_bufferi;	/* Cache slot by block number, or UNDEFINED_BLOCK_ID. */
 #if LOG_HITS
 	int hits;
 #endif
@@ -161,12 +224,13 @@ static void select_slot(DBHANDLE *hdat, std::unique_lock<std::mutex> &pin)
 static CCB *pin_block(DBHANDLE *hdat, CPRSUBDB *subdb, int block, bool conditional,
 					  std::unique_lock<std::mutex> &pin, bool &hit)
 {
-	auto &mapping = subdb->file->cache_bufferi[block];
-	int slot = mapping.load(std::memory_order_relaxed);
+	auto &directory = subdb->file->cache_bufferi;
+	auto *mapping = directory.find(block);
+	int slot = mapping ? mapping->load(std::memory_order_relaxed) : UNDEFINED_BLOCK_ID;
 	if (slot != UNDEFINED_BLOCK_ID) {
 		pin = std::unique_lock<std::mutex>(slot_mutex(slot));
 		// The block could have moved while we waited for its stripe.
-		if (mapping.load(std::memory_order_relaxed) == slot) {
+		if (mapping->load(std::memory_order_relaxed) == slot) {
 			hit = true;
 			hdat->ccbs[slot].referenced = true;
 			return &hdat->ccbs[slot];
@@ -179,7 +243,12 @@ static CCB *pin_block(DBHANDLE *hdat, CPRSUBDB *subdb, int block, bool condition
 	// Never acquire the writer lock while holding a stripe. A competing
 	// request may have loaded the block since the optimistic probe.
 	std::lock_guard<LOCK_TYPE> writer(egdb_lock);
-	slot = mapping.load(std::memory_order_relaxed);
+	if (!mapping) {
+		mapping = directory.ensure(block);
+		if (!mapping)
+			return nullptr;
+	}
+	slot = mapping->load(std::memory_order_relaxed);
 	if (slot != UNDEFINED_BLOCK_ID) {
 		pin = std::unique_lock<std::mutex>(slot_mutex(slot));
 		hit = true;
@@ -1172,25 +1241,17 @@ static int initdblookup(DBHANDLE *hdat, int pieces, int cache_mb, char const *fi
 			autoload_bytes += size;
 		}
 		else {
-			/* These slices are not autoloaded.
-			 * Allocate the array of indices into ccbs[].
-			 * Each array entry is either an index into ccbs or -1 if that cache block is not loaded.
-			 */
-			size = hdat->dbfiles[i].num_cacheblocks * sizeof(hdat->dbfiles[i].cache_bufferi[0]);
-			hdat->dbfiles[i].cache_bufferi =
-				new (std::nothrow) std::atomic<int>[hdat->dbfiles[i].num_cacheblocks];
-			allocated_bytes += size;
-			if (hdat->dbfiles[i].cache_bufferi == NULL) {
-				(*hdat->log_msg_fn)("Cannot allocate memory for cache_bufferi array\n");
-				return(-1);
+			// Budget for every slot, even when its page is still unallocated.
+			// The cache size, preload sequence and replacement order stay the same.
+			auto &file = hdat->dbfiles[i];
+			allocated_bytes += int64_t(file.num_cacheblocks) * sizeof(std::atomic<int>);
+			if (!file.cache_bufferi.open(file.num_cacheblocks)) {
+				(*hdat->log_msg_fn)("Cannot allocate cache directory\n");
+				return -1;
 			}
-
-			/* Init these buffer indices to UNDEFINED_BLOCK_ID, means that cache block is not loaded. */
-			for (j = 0; j < hdat->dbfiles[i].num_cacheblocks; ++j)
-				std::atomic_init(&hdat->dbfiles[i].cache_bufferi[j], int(UNDEFINED_BLOCK_ID));
 		}
 	}
-	std::sprintf(msg, "Allocated %dkb for indexing\n", (int)((allocated_bytes - autoload_bytes) / 1024));
+	std::sprintf(msg, "Budgeted %dkb for indexing\n", (int)((allocated_bytes - autoload_bytes) / 1024));
 	(*hdat->log_msg_fn)(msg);
 	std::sprintf(msg, "Allocated %dkb for permanent slice caches\n", (int)(autoload_bytes / 1024));
 	(*hdat->log_msg_fn)(msg);
@@ -1278,7 +1339,12 @@ static int initdblookup(DBHANDLE *hdat, int pieces, int cache_mb, char const *fi
 
 			for (j = 0; j < f->num_cacheblocks && count < hdat->cacheblocks; ++j) {
 				/* It might already be cached. */
-				if (f->cache_bufferi[j] == UNDEFINED_BLOCK_ID) {
+				auto *mapping = f->cache_bufferi.ensure(j);
+				if (!mapping) {
+					(*hdat->log_msg_fn)("Cannot reserve cache page\n");
+					return -1;
+				}
+				if (mapping->load(std::memory_order_relaxed) == UNDEFINED_BLOCK_ID) {
 					subdb = find_first_subdb(hdat, f, j);
 					if (!subdb || !load_blocknum<CCB>(hdat, subdb, j)) {
 						std::sprintf(msg, "Cannot preload %s block %d\n", f->name, j);
@@ -1756,10 +1822,7 @@ static int egdb_close(EGDB_DRIVER *handle)
 			hdat->dbfiles[i].file_cache = 0;
 		}
 		else {
-			if (hdat->dbfiles[i].cache_bufferi) {
-				delete[] hdat->dbfiles[i].cache_bufferi;
-				hdat->dbfiles[i].cache_bufferi = 0;
-			}
+			hdat->dbfiles[i].cache_bufferi.close(hdat->dbfiles[i].num_cacheblocks);
 		}
 
 		if (hdat->dbfiles[i].fp != NULLPTR)

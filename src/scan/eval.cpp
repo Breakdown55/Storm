@@ -34,7 +34,8 @@ const int Perm_1[Pattern_Size] {  0,  1,  4,  5,  8,  9,  2,  3,  6,  7, 10, 11 
 
 // variables
 
-static std::vector<int> G_Weight;
+// Keep the same signed values as the file. Products are promoted to int.
+static std::vector<int16> G_Weight;
 
 static int Trits_0[pow(2, Pattern_Size)];
 static int Trits_1[pow(2, Pattern_Size)];
@@ -91,7 +92,7 @@ void eval_init() {
    G_Weight.resize(P * 2);
 
    for (int i = 0; i < P * 2; i++) {
-      G_Weight[i] = int16(ml::get_bytes(file, 2)); // HACK: extend sign
+      G_Weight[i] = int16(ml::get_bytes(file, 2));
    }
 
    // init base conversion (2 -> 3)

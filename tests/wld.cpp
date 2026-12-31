@@ -50,24 +50,36 @@ bool quiet(const EGDB_POSITION& p) {
 std::vector<Probe> sample(EGDB_DRIVER* driver) {
     std::mt19937 random(417305);
     std::vector<Probe> probes;
+    unsigned cold = 0;
     while (probes.size() < 28000) {
         Probe probe{};
         auto& p = probe.pos;
+        // Cover different files, including asymmetric material in both colors.
+        const int black = 3 + probes.size() % 3;
         for (int i = 0; i < 8; ++i) {
             uint64_t bit;
             do {
                 bit = square(5 + random() % 40);
             } while (bit & (p.white | p.black));
-            (i < 4 ? p.black : p.white) |= bit;
+            (i < black ? p.black : p.white) |= bit;
         }
         if (!quiet(p))
             continue;
         probe.turn = (random() & 1) ? EGDB_WHITE : EGDB_BLACK;
+        const int before = egdb_lookup(driver, &p, probe.turn, 1);
         probe.expected = egdb_lookup(driver, &p, probe.turn, 0);
         if (probe.expected < EGDB_WIN || probe.expected > EGDB_DRAW)
             throw std::runtime_error("Missing serial result. Check the installed eight-piece tables.");
+        if (before == EGDB_NOT_IN_CACHE)
+            ++cold;
+        else if (before != probe.expected)
+            throw std::runtime_error("Cache-only lookup disagreed with the serial lookup.");
+        if (egdb_lookup(driver, &p, probe.turn, 1) != probe.expected)
+            throw std::runtime_error("A loaded block was not immediately readable.");
         probes.push_back(probe);
     }
+    if (!cold)
+        throw std::runtime_error("No cold blocks were tested.");
     return probes;
 }
 } // namespace
